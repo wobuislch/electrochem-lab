@@ -1,0 +1,26 @@
+# Local results, personal data, credentials and virtual environments
+__pycache__/
+*.py[cod]
+build/
+dist/
+local/
+outputs/
+State/
+.venv/
+.env*
+*.ecl*
+*.sqlite*
+*.db
+*.opj*
+*.docx
+*.xlsx
+*.csv
+*.bin
+*.zip
+*.exe
+*.pem
+*.key
+*.log
+*.png
+*.svg
+*.pdf

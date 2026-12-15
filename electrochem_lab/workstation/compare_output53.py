@@ -1,0 +1,371 @@
+"""Comparison output for the isolated Phase 5.3 preview; pending desktop integration.
+
+The view and writers project frozen observations, fitted values and deltas from
+compare53. They never read instrument files, perform fits or register acquisitions.
+"""
+from __future__ import annotations
+
+import csv
+from datetime import datetime, timezone
+from io import BytesIO, StringIO
+import json
+import math
+from pathlib import Path
+import re
+from xml.sax.saxutils import escape
+from zipfile import ZipFile, ZIP_DEFLATED
+
+
+NOTES = (("observation", "观察到的差异"), ("interpretation", "可能解释"),
+         ("next_step", "下一次要验证什么"))
+COLORS = ("#11659C", "#BE5917")
+_XML = "http://schemas.openxmlformats.org/"
+_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+_LITERAL = re.compile(r"_([xX][0-9a-fA-F]{4}_)")
+# Text/file names may be formulas, numbers, dates or strings with leading zeros.
+_RISK = re.compile(r"^[\s\ufeff\u200b]*[=+\-@＝＋－＠\t\r\n]")
+
+
+def _json(obj):
+    raw = json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":"),
+                      sort_keys=True)
+    return _LITERAL.sub(lambda m: r"\u005f" + m[1], raw)
+
+
+def _text(obj):
+    return _json(obj) if isinstance(obj, (list, tuple, dict)) else str(obj) if obj is not None else ""
+
+
+def _csv_cell(value):
+    if isinstance(value, str) and (_RISK.search(value) or value.startswith("'")):
+        return "'" + value
+    return value
+
+
+def _xlsx_cell(ref, value, header):
+    if value is None:
+        return ""
+    if type(value) in (int, float):
+        if not math.isfinite(value):
+            raise ValueError("数值不是有限数，停止导出。")
+        return f'<c r="{ref}"><v>{value}</v></c>'
+    text = str(value)
+    if len(text.encode("utf-16-le")) > 65534 or _INVALID.search(text):
+        raise ValueError("文字过长或包含 Excel 不支持的字符，请改用 CSV。")
+    # Excel's literal escape syntax, not an XML entity. Never write a formula or link.
+    text = _LITERAL.sub(r"_x005F_\1", text)
+    content = escape(text).replace("\r", "&#13;")
+    style = ' s="1"' if header else ""
+    return (f'<c r="{ref}" t="inlineStr"{style}><is>'
+            f'<t xml:space="preserve">{content}</t></is></c>')
+
+
+def _xlsx(tables):
+    """Small, self-contained .xlsx writer for this fixed set of short tables."""
+    main = _XML + "spreadsheetml/2006/main"
+    pkg = _XML + "package/2006/"
+    rel = _XML + "officeDocument/2006/relationships"
+    mime = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+    out = BytesIO()
+    with ZipFile(out, "w", ZIP_DEFLATED) as z:
+        z.writestr("_rels/.rels", f'<Relationships xmlns="{pkg}relationships">'
+                   f'<Relationship Id="rId1" Target="xl/workbook.xml" '
+                   f'Type="{rel}/officeDocument"/></Relationships>')
+        z.writestr("xl/styles.xml", f'<styleSheet xmlns="{main}">'
+                   '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>'
+                   '<font><b/><sz val="11"/><color rgb="FF155C85"/><name val="Calibri"/></font></fonts>'
+                   '<fills count="2"><fill><patternFill patternType="none"/></fill>'
+                   '<fill><patternFill patternType="gray125"/></fill></fills>'
+                   '<borders count="1"><border/></borders>'
+                   '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+                   '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+                   '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
+                   '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')
+        content = [f'<Types xmlns="{pkg}content-types">',
+                   '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+                   '<Default Extension="xml" ContentType="application/xml"/>',
+                   f'<Override PartName="/xl/workbook.xml" ContentType="{mime}sheet.main+xml"/>',
+                   f'<Override PartName="/xl/styles.xml" ContentType="{mime}styles+xml"/>']
+        workbook = [f'<workbook xmlns="{main}" xmlns:r="{rel}"><sheets>']
+        links = [f'<Relationships xmlns="{pkg}relationships">',
+                 f'<Relationship Id="styles" Type="{rel}/styles" Target="styles.xml"/>']
+        for n, (name, rows) in enumerate(tables.items(), 1):
+            if len(rows) > 1048576 or max(map(len, rows)) > 26:
+                raise ValueError("比较数据超出工作表输出范围，请使用 CSV。")
+            target = f"worksheets/sheet{n}.xml"
+            content.append(f'<Override PartName="/xl/{target}" ContentType="{mime}worksheet+xml"/>')
+            links.append(f'<Relationship Id="rId{n}" Type="{rel}/worksheet" Target="{target}"/>')
+            workbook.append(f'<sheet name="{escape(name)}" sheetId="{n}" r:id="rId{n}"/>')
+            xml = [f'<worksheet xmlns="{main}"><sheetViews><sheetView workbookViewId="0">'
+                   '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+                   '</sheetView></sheetViews><cols>']
+            for i, col in enumerate(zip(*rows), 1):
+                width = max(16, min(64, 2 + 1.45 * max(len(str(s)) for s in col)))
+                xml.append(f'<col min="{i}" max="{i}" width="{width:.1f}" customWidth="1"/>')
+            xml.append("</cols><sheetData>")
+            for i, row in enumerate(rows, 1):
+                xml.append(f'<row r="{i}">')
+                xml.extend(_xlsx_cell(chr(65 + j) + str(i), v, i == 1)
+                           for j, v in enumerate(row))
+                xml.append("</row>")
+            z.writestr("xl/" + target, "".join(xml) + "</sheetData></worksheet>")
+        z.writestr("[Content_Types].xml", "".join(content) + "</Types>")
+        z.writestr("xl/workbook.xml", "".join(workbook) + "</sheets></workbook>")
+        z.writestr("xl/_rels/workbook.xml.rels", "".join(links) + "</Relationships>")
+    return out.getvalue()
+
+
+def ordered_pair(snapshot):
+    """Direction is defined by the frozen reference, never by visual sorting."""
+    series = list(snapshot["series"])
+    if len(series) != 2 or len({s["id"] for s in series}) != 2:
+        raise ValueError("仅支持两份不同的拟合结果。")
+    series.sort(key=lambda s: s["id"] != snapshot["reference_id"])
+    if series[0]["id"] != snapshot["reference_id"]:
+        raise ValueError("缺少参照组 A。")
+    return series
+
+
+def fmt(value, *, signed=False):
+    if value is None:
+        return "—"
+    if type(value) in (float, int):
+        return format(value, "+.9g" if signed and value else ".9g")
+    return str(value)
+
+
+def metric_rows(snapshot):
+    if not snapshot["compatible"]:
+        return []
+    a, b = ordered_pair(snapshot)
+    delta = next(d for d in snapshot["deltas"] if d["id"] == b["id"])
+    xunit, yunit = snapshot["x_unit"], snapshot["y_unit"]
+    slope_unit = f'{yunit}/dec' if a["model"] == "log10" else f'{yunit}/{xunit}'
+    metrics = [("斜率", slope_unit, "slope"), ("截距", yunit, "intercept"), ("R²", "1", "r2")]
+    if snapshot.get("target_x") is not None:
+        where = f'{fmt(snapshot["target_x"])} {xunit}'
+        metrics.extend([(f"观测响应 · {where}", yunit, "observed"),
+                        (f"模型估计 · {where}", yunit, "predicted")])
+    return [(name, unit, a[k], b[k], delta[k]) for name, unit, k in metrics]
+
+
+def evidence(series, point):
+    ids = set(point["dataset_ids"])
+    return [src for src in series["sources"] if src["dataset_id"] in ids]
+
+
+def report_tables(snapshot, notes, status, timestamp):
+    """Numbers stay numbers. The checksummed calculation snapshot is never modified."""
+    a, b = ordered_pair(snapshot)
+    summary = [("指标", "单位", "A", "B", "B−A"), *metric_rows(snapshot)]
+    rows = [("组", "浓度", "浓度单位", "观测响应", "模型估计", "残差（观测−模型）",
+             "响应单位", "数据编号 JSON")]
+    fits = [("组", "实验", "批次", "拟合编号", "运行编号", "模型", "窗口", "计算参数 JSON",
+             "警告", "排除原因", "原浓度单位", "原响应单位", "拟合时间", "可逆编号 JSON")]
+    keys = ("dataset_id", "sample_id", "sample", "electrode_id", "electrode", "batch_id",
+            "batch", "acquisition_id", "experiment_id", "experiment", "repeat_id",
+            "repeat_kind", "conditions", "sha256", "filename", "planned_conditions", "deviation",
+            "plan_id", "plan_version", "row_id", "event_id", "planned_code", "replacement_reason")
+    sources = [("组", "数据编号", "样品编号", "样品", "电极编号", "电极", "制备批次编号",
+                "制备批次", "采集编号", "实验编号", "实验", "重复编号", "重复类型", "实验条件",
+                "源 SHA-256", "原始文件", "计划条件", "偏离说明", "计划编号", "计划版本",
+                "计划行编号", "登记事件编号", "计划样品编号", "替换说明", "可逆编号 JSON")]
+    for tag, s in zip("AB", (a, b)):
+        ids = {k: s.get(k) for k in ("id", "fit_id", "run_id")}
+        fits.append((tag, _text(s.get("experiment")), _text(s.get("batch")), str(s["fit_id"]),
+                     str(s["run_id"]), s["model"], _text(s["window"]), _json(s["settings"]),
+                     _text(s.get("warnings")), _text(s.get("excluded")),
+                     s["native_x_unit"], s["native_y_unit"], s.get("fit_time") or "未登记", _json(ids)))
+        for p in s["points"]:
+            rows.append((tag, p["x"], s["x_unit"], p["y"], p["predicted"],
+                         p["residual"], s["y_unit"], _json(p["dataset_ids"])))
+        for src in s["sources"]:
+            ids = {k: src.get(k) for k in keys if k.endswith("_id")}
+            sources.append((tag, *(_text(src.get(k)) for k in keys), _json(ids)))
+    for p in snapshot["deltas"][0]["points"]:
+        rows.append(("B−A", p["x"], snapshot["x_unit"], p["y"], p["predicted"],
+                     p["residual"], snapshot["y_unit"], None))
+    info = [("字段", "内容"), ("状态", "已核对冻结来源 · 描述性比较，不代表显著性"),
+            ("方向", "B−A"), ("比较名称", snapshot["title"]), ("项目编号", snapshot["project_id"]),
+            ("比较编号", snapshot["id"]), ("创建时间", snapshot["created_at"]),
+            ("导出时间 UTC", timestamp), ("冻结摘要", snapshot["digest"]),
+            ("比较浓度", snapshot["target_x"]), ("浓度单位", snapshot["x_unit"]),
+            ("响应单位", snapshot["y_unit"]), ("警告", _text(status.get("warnings"))),
+            ("冻结警告", _text(snapshot.get("warnings"))),
+            ("需确认事项", _text(snapshot.get("requires_confirmation"))),
+            ("确认理由", _text(snapshot.get("confirmation"))),
+            ("缺失值", "空白为无数据或不适用，非 0；不插值补观测值。"),
+            *[("人工 · " + title, notes.get(key, "")) for key, title in NOTES]]
+    # Chunked UTF-8 JSON allows lossless reconstruction despite CSV/Excel coercion.
+    # "json:" prefixes protect even a chunk starting with '=...' or a very long ID.
+    raw = _json({"snapshot": snapshot, "notes": notes, "status": status, "exported_at": timestamp})
+    chunks = [("序号", "完整记录 JSON（按序拼接，逐段去掉 json:）")]
+    chunks.extend((i // 15000 + 1, "json:" + raw[i:i+15000]) for i in range(0, len(raw), 15000))
+    counts = [("身份类型", "A", "B", "共有", "合计", "未知身份曲线数")]
+    if "counts" in snapshot:
+        for k, title in (("dataset","曲线"), ("acquisition","采集"), ("sample","样品"),
+                         ("electrode","电极"), ("batch","制备批次"), ("experiment","实验")):
+            counts.append((title, a["counts"][k], b["counts"][k], snapshot["overlap"][k],
+                           snapshot["counts"][k], snapshot["counts"]["unknown"].get(k, 0)))
+        info.append(("计数说明", "按身份去重，不代表独立重复数。"))
+    return {"比较表": summary, "身份计数": counts, "拟合与参数": fits, "标曲点": rows, "来源与条件": sources,
+            "比较说明": info, "冻结记录": chunks}
+
+
+def _csv(tables):
+    out = StringIO(newline="")
+    writer = csv.writer(out, quoting=csv.QUOTE_ALL)
+    headers = list(dict.fromkeys(k for rows in tables.values() for k in rows[0]))
+    writer.writerow(["区段", *headers])
+    for sheet, rows in tables.items():
+        for row in rows[1:]:
+            record = dict(zip(rows[0], row, strict=True))
+            writer.writerow([sheet, *(_csv_cell(record.get(k)) for k in headers)])
+    return out.getvalue().encode("utf-8-sig")
+
+
+def _wrap_lines(entries, width=111):
+    from unicodedata import east_asian_width
+    lines = []
+    for entry in entries:
+        line = ""
+        n = 0
+        for c in " ".join(entry.split()):
+            inc = 2 if east_asian_width(c) in "WFA" else 1
+            if n + inc > width:
+                lines.append(line)
+                line, n = "", 0
+            line, n = line + c, n + inc
+        lines.append(line)
+    return lines
+
+
+def _footer(snapshot, status, timestamp):
+    info = [f'比较 {snapshot["id"]}  |  {snapshot["created_at"]}  |  导出 {timestamp}']
+    for label, s in zip("AB", ordered_pair(snapshot)):
+        info.append(f'{label}   拟合 {s["fit_id"]}   |   运行 {s["run_id"]}')
+        info.append(f'{label}   {s["experiment"]} · 批次 {s["batch"]}   |   {s.get("fit_time") or "时间未登记"}'
+                    f'   |   {s["method"]}  {s["model"]}  {s["window"]}  {_json(s["settings"])}')
+        info.append(f'{label}   数据编号：{_json([src["dataset_id"] for src in s["sources"]])}'
+                    f'   |   排除：{_text(s.get("excluded")) or "无"}')
+    warnings = list(dict.fromkeys([*snapshot["warnings"], *status["warnings"],
+                                   *snapshot["requires_confirmation"]]))
+    info.extend(["警告：" + ("；".join(warnings) or "无"),
+                 "确认理由：" + (snapshot["confirmation"] or "无需确认")])
+    lines = _wrap_lines(info)
+    if len(lines) > 45:
+        raise ValueError("来源和警告超过单图承载范围，请导出完整对照表。")
+    return lines
+
+
+def render_chart(snapshot, *, status, history=False, file_type="png", timestamp=None):
+    """A single rendering feeds both the display and exports. Hits in image pixels.
+
+    Supplying an export timestamp enables the full evidence footer. Regression
+    predictions are plotted only over their own observed ranges, with no refit.
+    """
+    from matplotlib import rc_context, font_manager
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    if not snapshot["compatible"]:
+        raise ValueError("口径不兼容，不绘制叠加图。")
+    if file_type not in ("png", "svg", "pdf"):
+        raise ValueError("不支持的图格式。")
+    pair = ordered_pair(snapshot)
+    detail = _footer(snapshot, status, timestamp) if timestamp else []
+    height = 5.8 + .207 * len(detail) if detail else 7.2
+    families = {f.name for f in font_manager.fontManager.ttflist}
+    font = next((s for s in ("Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans CJK JP",
+                               "SimHei", "PingFang SC") if s in families), "DejaVu Sans")
+    options = {"font.family": [font, "DejaVu Sans"], "text.parse_math": False,
+               "text.usetex": False, "font.size": 11 if detail else 13, "axes.edgecolor": "#C5D0D9",
+               "axes.labelcolor": "#31455B", "text.color": "#223C53",
+               "xtick.color": "#445970", "ytick.color": "#445970", "axes.unicode_minus": False}
+    with rc_context(options):
+        fig = Figure(figsize=(10, height), dpi=135)
+        canvas = FigureCanvasAgg(fig)
+        signal, residual = fig.subplots(2, 1, sharex=True, height_ratios=(2.2, 1))
+        fig.subplots_adjust(left=.137, right=.965, top=1-.79 / height,
+                            bottom=1-5.13 / height if detail else .111, hspace=.18)
+        condition = ("历史快照" if history else "来源已改变" if not status["current"] else
+                     "已核对冻结来源" if status["publishable"] else "待确认，不能导出")
+        fig.text(.046, 1-.26/height, "标曲与残差    /    B − A", fontsize=14, weight="bold")
+        fig.text(.96, 1-.26/height, condition + "   ·   描述性比较", ha="right", fontsize=10)
+        if pair[0]["model"] == "log10":
+            signal.set_xscale("log")
+        for ax in (signal, residual):
+            ax.spines[["right", "top"]].set_visible(False)
+            ax.grid(True, color="#E5ECF1", linewidth=.8)
+            ax.set_axisbelow(True)
+            ax.margins(x=.055, y=.17)
+        residual.axhline(0, lw=1.0, color="#718297", ls="--")
+        signal.set_ylabel(f'响应 / {snapshot["y_unit"]}')
+        residual.set_ylabel(f'残差 / {snapshot["y_unit"]}')
+        residual.set_xlabel(f'浓度 / {snapshot["x_unit"]}' +
+                            ("（对数轴）" if pair[0]["model"] == "log10" else ""))
+        pixels = []
+        for i, s in enumerate(pair):
+            title = "A  参照" if not i else "B  对比"
+            label = " ".join(str(s["batch"]).split())
+            name = title + " · " + (label[:12] + "…" if len(label) > 13 else label)
+            pts = sorted(s["points"], key=lambda p: p["x"])
+            xx = [p["x"] for p in pts]
+            signal.plot(xx, [p["predicted"] for p in pts], color=COLORS[i],
+                        lw=1.75, ls="--" if i else "-", label=name + "  拟合")
+            for axis, key in ((signal, "y"), (residual, "residual")):
+                axis.plot(xx, [p[key] for p in pts], color=COLORS[i], ls="None",
+                          marker="s" if i else "o", markersize=5 if i else 9,
+                          markeredgewidth=1.6, markerfacecolor=COLORS[i] if i else "none",
+                          label=("B" if i else "A") + "  观测")
+                for j, p in enumerate(s["points"]):
+                    if p[key] is not None:
+                        pixels.append((axis, p["x"], p[key], i, j))
+        signal.legend(loc="lower left", ncol=4, bbox_to_anchor=(0, 1.02),
+                      borderaxespad=0, frameon=False, fontsize=10, columnspacing=1.0)
+        for i, line in enumerate(detail):
+            fig.text(.046, 1 - (5.85 + .207*i)/height, line, fontsize=8.5)
+        canvas.draw()
+        hits = []
+        for axis, x, y, idx, j in pixels:
+            x0, y0 = axis.transData.transform((x, y))
+            hits.append((float(x0), float(canvas.get_width_height()[1] - y0), idx, j))
+        out = BytesIO()
+        if file_type == "png" and not detail:
+            canvas.print_png(out)
+        else:
+            refs = _json({k: {"fit_id": s["fit_id"], "run_id": s["run_id"]}
+                          for k, s in zip("AB", pair)})
+            key = "Subject" if file_type == "pdf" else "Description"
+            fig.savefig(out, format=file_type, dpi=250, metadata={key: refs})
+        fig.clear()
+        return out.getvalue(), hits
+
+
+def export_comparison(path, snapshot, *, service, notes=None, history=False, export_safe=None):
+    """Check live provenance before work and just before creating a new file."""
+    from .compare53 import require_publishable
+    if history:
+        raise ValueError("历史比较只能查看，请重新选择当前两份有效拟合。")
+    path = Path(path)
+    kind = path.suffix.lower().lstrip(".")
+    status = require_publishable(service, snapshot)
+    if not status["current"] or not status["publishable"]:
+        raise ValueError("状态未通过，禁止导出。")
+    if export_safe:
+        export_safe(path)
+    if path.exists():
+        raise FileExistsError("为保护既有文件，请选择新文件名。")
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if kind in ("csv", "xlsx"):
+        tables = report_tables(snapshot, notes or {}, status, stamp)
+        data = _csv(tables) if kind == "csv" else _xlsx(tables)
+    elif kind in ("png", "svg", "pdf"):
+        data, _ = render_chart(snapshot, status=status, file_type=kind, timestamp=stamp)
+    else:
+        raise ValueError("导出支持 CSV、XLSX、PNG、SVG 或 PDF。")
+    if export_safe:
+        export_safe(path)
+    require_publishable(service, snapshot)
+    with path.open("xb") as dest:
+        dest.write(data)
+    return path

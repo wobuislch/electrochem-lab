@@ -1,11 +1,11 @@
 # ElectroChem Lab: Source snapshot
 
-This source-only snapshot corresponds to the independent local 0.5.4 preview. The Windows binaries, full private workstation checkout, installation profiles, real measurements, research reports, audit artifacts, and previous local Git history are not included. Use minimal synthetic inputs for development.
+This source-only snapshot matches the independent local 0.5.5 preview. Windows binaries, internal acceptance artifacts, full workstation checkout, research files, and private local Git history are not included. Use synthetic inputs only for development.
 
-- **Continue work:** Home can direct you to a specific deferred matrix row or evidence item.
-- **Correct conditions:** Preview the impact before approving a correction to confirmed conditions or the method. Old results remain readable; they cannot be republished using the new record, and previous exports are not rewritten. Explicit reanalysis uses the original selected acquisition cohort and window.
-- **Trace results:** View the stored analysis-time source and the current record separately. A label is not acquisition, sample, or electrode identity. The comparison is descriptive and does not establish independent replication or significance.
+- **Continue work:** Home can route to a particular deferred matrix row or missing evidence item.
+- **Correct and trace:** Record an explicit correction after previewing its impact. Old results and files are not rewritten. Open analysis-time source data and the current record separately.
+- **Plan the next study:** Record observations, possible explanations, evidence gaps, and next actions next to a saved A/B comparison. Choose just one open action with eligible evidence to create a C plan, then reopen that plan to trace the exact original comparison. A plan is not an execution record; it does not inherit raw files, measured conditions, sample/electrode/acquisition IDs, or A/B results. Historical evidence remains readable but is not automatically promoted.
 
-From this checkout, run `python -B -m electrochem_lab.workstation.launch54` with the NumPy, SciPy, Matplotlib, PySide6 Essentials and PyQtGraph dependencies installed. The adjacent requirements files record the Windows preview’s pinned versions. Use a separate `ELECTROCHEM_LAB54_STATE` and `MPLCONFIGDIR` when testing. Run `python -B -m unittest discover -s tests -v` for the included synthetic regression subset. Packaged Windows verification helpers are not distributed in this source-only repository.
+From this checkout, run `python -B -m electrochem_lab.workstation.launch55` with the pinned Windows scientific dependencies installed (see the requirements files). Use a separate `ELECTROCHEM_LAB55_STATE` and `MPLCONFIGDIR` when testing. Run `python -B -m unittest discover -s tests -v` for the included synthetic regression subset. Packaged verification helpers are not distributed in this snapshot.
 
-Only explicit copies of older projects should be opened in the new version. Do not commit research project files, raw instrument files, reports, drafts, attachments or exports here.
+Open older projects only as explicit copies. Do not commit real research projects, drafts, attachments, raw files, or exports here.

@@ -1,4 +1,4 @@
-"""Comparison output for the isolated Phase 5.3 preview; pending desktop integration.
+"""Comparison presentation and output for the independent previews.
 
 The view and writers project frozen observations, fitted values and deltas from
 compare53. They never read instrument files, perform fits or register acquisitions.
@@ -15,10 +15,25 @@ import re
 from xml.sax.saxutils import escape
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from .compare_policy531 import inspected_facts, known
+
 
 NOTES = (("observation", "观察到的差异"), ("interpretation", "可能解释"),
          ("next_step", "下一次要验证什么"))
 COLORS = ("#11659C", "#BE5917")
+EVIDENCE_SCHEMA = "ecl.compare.2"
+CONDITION_LABELS = {
+    "as_planned": "已确认按计划执行",
+    "actual": "已确认实际值",
+    "partial": "部分确认",
+    "unconfirmed": "实际未确认",
+}
+ELIGIBILITY_LABELS = {
+    "draft": "证据待核 · 草稿",
+    "publishable": "可导出 · 描述性比较",
+    "diagnostic": "故障复盘限定",
+    "historical": "历史／失效",
+}
 _XML = "http://schemas.openxmlformats.org/"
 _INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 _LITERAL = re.compile(r"_([xX][0-9a-fA-F]{4}_)")
@@ -34,6 +49,50 @@ def _json(obj):
 
 def _text(obj):
     return _json(obj) if isinstance(obj, (list, tuple, dict)) else str(obj) if obj is not None else ""
+
+
+def source_facts(source):
+    """Use only explicit frozen evidence for actual values, including partial confirmation."""
+    evidence_doc = source.get("condition_evidence") or {}
+    if not isinstance(evidence_doc, dict):
+        evidence_doc = {}
+    state, actual_values = inspected_facts(evidence_doc, source.get("experiment_id"))
+    frozen = source.get("run_evidence_frozen") is True
+    if not frozen or state != source.get("condition_status"):
+        state, actual_values = "unconfirmed", {}
+    if actual_values:
+        # Use the validated frozen original, not the normalized comparison key.
+        actual_values = evidence_doc["values"]
+    else:
+        evidence_doc = {}
+    protocol = source.get("actual_protocol")
+    method = source.get("method_evidence")
+    if not frozen or not isinstance(method, dict):
+        method = {}
+    protocol_confirmed = (isinstance(protocol, str) and known(protocol)
+                          and bool(actual_values.get("protocol"))
+                          and " ".join(protocol.split()) == " ".join(actual_values["protocol"].split())
+                          and method.get("status") == "confirmed")
+    return dict(
+        state=state,
+        condition_label=CONDITION_LABELS.get(state, "旧版或未登记 · 未核实"),
+        actual=actual_values.get("conditions") or "",
+        parameters=actual_values.get("parameters") or [],
+        confirmed_utc=evidence_doc.get("confirmed_utc") or "",
+        actor=evidence_doc.get("actor") or "",
+        reason=evidence_doc.get("reason") or "",
+        evidence_id=evidence_doc.get("evidence_id") or "",
+        run_evidence_sha256=(source.get("run_evidence_sha256") or "") if frozen else "",
+        actual_protocol=actual_values["protocol"] if protocol_confirmed else "",
+        method_evidence=method,
+        batch_status=source.get("batch_status") or "未登记",
+        record_status=source.get("record_status") or "未登记",
+        acquisition_status=source.get("acquisition_status") or "未登记",
+    )
+
+
+def _eligibility(snapshot, status):
+    return status.get("eligibility", snapshot.get("eligibility"))
 
 
 def _csv_cell(value):
@@ -157,6 +216,7 @@ def evidence(series, point):
 def report_tables(snapshot, notes, status, timestamp):
     """Numbers stay numbers. The checksummed calculation snapshot is never modified."""
     a, b = ordered_pair(snapshot)
+    verified_evidence = snapshot.get("schema") == EVIDENCE_SCHEMA
     summary = [("指标", "单位", "A", "B", "B−A"), *metric_rows(snapshot)]
     rows = [("组", "浓度", "浓度单位", "观测响应", "模型估计", "残差（观测−模型）",
              "响应单位", "数据编号 JSON")]
@@ -167,9 +227,15 @@ def report_tables(snapshot, notes, status, timestamp):
             "repeat_kind", "conditions", "sha256", "filename", "planned_conditions", "deviation",
             "plan_id", "plan_version", "row_id", "event_id", "planned_code", "replacement_reason")
     sources = [("组", "数据编号", "样品编号", "样品", "电极编号", "电极", "制备批次编号",
-                "制备批次", "采集编号", "实验编号", "实验", "重复编号", "重复类型", "实验条件",
+                "制备批次", "采集编号", "实验编号", "实验", "重复编号", "重复类型",
+                "已确认的实际条件" if verified_evidence else "实验条件",
                 "源 SHA-256", "原始文件", "计划条件", "偏离说明", "计划编号", "计划版本",
                 "计划行编号", "登记事件编号", "计划样品编号", "替换说明", "可逆编号 JSON")]
+    provenance = [("组", "数据编号", "采集编号", "实验编号", "条件证据状态",
+                   "已确认条件原文", "已确认参数 JSON", "计划条件（非实际）", "条件证据编号",
+                   "条件确认 UTC", "确认人", "条件确认依据", "实际实验方法原文", "方法证据 JSON",
+                   "采集状态", "实验执行状态", "制备批次状态", "重复编号", "重复类型",
+                   "条件证据 JSON", "分析时证据 SHA-256", "可逆编号 JSON")]
     for tag, s in zip("AB", (a, b)):
         ids = {k: s.get(k) for k in ("id", "fit_id", "run_id")}
         fits.append((tag, _text(s.get("experiment")), _text(s.get("batch")), str(s["fit_id"]),
@@ -181,7 +247,22 @@ def report_tables(snapshot, notes, status, timestamp):
                          p["residual"], s["y_unit"], _json(p["dataset_ids"])))
         for src in s["sources"]:
             ids = {k: src.get(k) for k in keys if k.endswith("_id")}
-            sources.append((tag, *(_text(src.get(k)) for k in keys), _json(ids)))
+            if verified_evidence:
+                facts = source_facts(src)
+                sources.append((tag, *(_text(facts["actual"] if k == "conditions" else src.get(k))
+                                       for k in keys), _json(ids)))
+                provenance.append((tag, *(_text(src.get(k)) for k in ("dataset_id", "acquisition_id", "experiment_id")),
+                                   facts["condition_label"], _text(facts["actual"]), _json(facts["parameters"]),
+                                   _text(src.get("planned_conditions")), facts["evidence_id"],
+                                   facts["confirmed_utc"], facts["actor"], facts["reason"],
+                                   facts["actual_protocol"], _json(facts["method_evidence"]),
+                                   _text(facts["acquisition_status"]), _text(facts["record_status"]),
+                                   _text(facts["batch_status"]), _text(src.get("repeat_id")),
+                                   _text(src.get("repeat_kind")), _json(src.get("condition_evidence") or {}),
+                                   facts["run_evidence_sha256"],
+                                   _json(ids)))
+            else:
+                sources.append((tag, *(_text(src.get(k)) for k in keys), _json(ids)))
     for p in snapshot["deltas"][0]["points"]:
         rows.append(("B−A", p["x"], snapshot["x_unit"], p["y"], p["predicted"],
                      p["residual"], snapshot["y_unit"], None))
@@ -196,6 +277,9 @@ def report_tables(snapshot, notes, status, timestamp):
             ("确认理由", _text(snapshot.get("confirmation"))),
             ("缺失值", "空白为无数据或不适用，非 0；不插值补观测值。"),
             *[("人工 · " + title, notes.get(key, "")) for key, title in NOTES]]
+    if verified_evidence:
+        info.append(("比较资格", ELIGIBILITY_LABELS.get(_eligibility(snapshot, status), "未核实")))
+        info.append(("证据说明", "计划条件与经确认的实际值分列；重复类别不等于独立样本数。"))
     # Chunked UTF-8 JSON allows lossless reconstruction despite CSV/Excel coercion.
     # "json:" prefixes protect even a chunk starting with '=...' or a very long ID.
     raw = _json({"snapshot": snapshot, "notes": notes, "status": status, "exported_at": timestamp})
@@ -208,8 +292,11 @@ def report_tables(snapshot, notes, status, timestamp):
             counts.append((title, a["counts"][k], b["counts"][k], snapshot["overlap"][k],
                            snapshot["counts"][k], snapshot["counts"]["unknown"].get(k, 0)))
         info.append(("计数说明", "按身份去重，不代表独立重复数。"))
-    return {"比较表": summary, "身份计数": counts, "拟合与参数": fits, "标曲点": rows, "来源与条件": sources,
-            "比较说明": info, "冻结记录": chunks}
+    tables = {"比较表": summary, "身份计数": counts, "拟合与参数": fits, "标曲点": rows, "来源与条件": sources,
+              "比较说明": info, "冻结记录": chunks}
+    if verified_evidence:
+        tables["条件与方法证据"] = provenance
+    return tables
 
 
 def _csv(tables):
@@ -248,6 +335,15 @@ def _footer(snapshot, status, timestamp):
                     f'   |   {s["method"]}  {s["model"]}  {s["window"]}  {_json(s["settings"])}')
         info.append(f'{label}   数据编号：{_json([src["dataset_id"] for src in s["sources"]])}'
                     f'   |   排除：{_text(s.get("excluded")) or "无"}')
+        if snapshot.get("schema") == EVIDENCE_SCHEMA:
+            entries = {}
+            for source in s["sources"]:
+                facts = source_facts(source)
+                line = (f'{facts["condition_label"]} · 实际：{_text(facts["actual"]) or "仅结构化参数"}'
+                        f' · 参数：{_text(facts["parameters"]) if facts["parameters"] else "无"}'
+                        f' · 实际实验方法：{_text(facts["actual_protocol"]) or "未登记"}')
+                entries.setdefault(line, []).append(source["dataset_id"])
+            info.extend(f'{label}   {line} · 数据：{_json(ids)}' for line, ids in entries.items())
     warnings = list(dict.fromkeys([*snapshot["warnings"], *status["warnings"],
                                    *snapshot["requires_confirmation"]]))
     info.extend(["警告：" + ("；".join(warnings) or "无"),
@@ -333,10 +429,18 @@ def render_chart(snapshot, *, status, history=False, file_type="png", timestamp=
         if file_type == "png" and not detail:
             canvas.print_png(out)
         else:
-            refs = _json({k: {"fit_id": s["fit_id"], "run_id": s["run_id"]}
-                          for k, s in zip("AB", pair)})
+            refs = {k: {"fit_id": s["fit_id"], "run_id": s["run_id"]}
+                    for k, s in zip("AB", pair)}
+            if snapshot.get("schema") == EVIDENCE_SCHEMA:
+                refs.update(eligibility=_eligibility(snapshot, status),
+                            comparison_id=snapshot["id"], digest=snapshot["digest"],
+                            confirmation=snapshot["confirmation"])
+                for k, s in zip("AB", pair):
+                    refs[k]["evidence"] = [
+                        {"dataset_id": src["dataset_id"], "repeat_kind": src.get("repeat_kind"),
+                         **source_facts(src)} for src in s["sources"]]
             key = "Subject" if file_type == "pdf" else "Description"
-            fig.savefig(out, format=file_type, dpi=250, metadata={key: refs})
+            fig.savefig(out, format=file_type, dpi=250, metadata={key: _json(refs)})
         fig.clear()
         return out.getvalue(), hits
 
@@ -349,7 +453,8 @@ def export_comparison(path, snapshot, *, service, notes=None, history=False, exp
     path = Path(path)
     kind = path.suffix.lower().lstrip(".")
     status = require_publishable(service, snapshot)
-    if not status["current"] or not status["publishable"]:
+    if (not status["current"] or not status["publishable"] or
+            (snapshot.get("schema") == EVIDENCE_SCHEMA and _eligibility(snapshot, status) != "publishable")):
         raise ValueError("状态未通过，禁止导出。")
     if export_safe:
         export_safe(path)

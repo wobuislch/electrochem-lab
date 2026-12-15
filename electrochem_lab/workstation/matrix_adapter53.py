@@ -7,12 +7,13 @@ used. No edges appear in history before explicit confirmation.
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime, timezone
 from hashlib import sha256
 from types import SimpleNamespace
 
 from ..desktop import project as core
 from . import lab_records as lab
-from .workflow521 import MatrixContext, commit, current
+from .workflow521 import MatrixContext, commit, current, is_cancelled
 
 
 def _digest(value):
@@ -48,7 +49,8 @@ def _matrix_rows(project, experiment_id):
         if src.get("replicate") not in ("", None):
             parts.append("计划重复 " + str(src["replicate"]))
         rows.append(dict(row_id=row_id, planned_code=_text(src.get("sample_code")),
-                         group=_text(src.get("group")), detail=" · ".join(parts)))
+                         group=_text(src.get("group")), detail=" · ".join(parts),
+                         status=_text(src.get("status"))))
     return plan, version, rows
 
 
@@ -107,6 +109,8 @@ def validate_matrix(project):
                     or event["row_id"] not in rows
                     or event["planned_code"] != rows[event["row_id"]]["planned_code"]):
                 raise ValueError("计划版本或执行行与启动时的快照不一致。")
+            if "confirmed_at" in event and is_cancelled(rows[event["row_id"]]):
+                raise ValueError("冻结的计划行已取消，不能登记新事件。")
             if event["batch_id"] not in extension["batches"]:
                 raise ValueError("登记记录引用了不存在的制备批次。")
             if event["sample_id"] and event["sample_id"] not in bound:
@@ -145,10 +149,13 @@ def commit_samples(service, experiment_id, batch_id, proposal):
         extension = data["lab52"]
         samples = dict(extension["samples"])
         notebook = dict(extension, samples=samples, records=dict(extension["records"]))
-        extra = dict(data["extra53"], matrix={"history": result.history})
+        # Time of successful confirmation, not the earlier time when the
+        # proposal was generated. Old ledger rows are preserved verbatim.
+        now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        committed = [dict(e, confirmed_at=now) for e in result.history[len(ctx.history):]]
+        extra = dict(data["extra53"], matrix={"history": [*ctx.history, *committed]})
         staged = dict(data, lab52=notebook, extra53=extra, settings=dict(data["settings"]),
                       history=list(data["history"]))
-        now = core._now()
         for sample in proposal.created:
             sid = sample["sample_id"]
             # Batch equivalent of LabRecords._save: the full native validator

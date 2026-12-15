@@ -25,7 +25,7 @@ class MatrixContext:
     plan_version: str
     experiment_id: str
     batch_id: str
-    rows: Sequence[dict]        # row_id, planned_code, group, detail
+    rows: Sequence[dict]        # row_id, planned_code, group, detail, status
     samples: Sequence[dict]     # sample_id, code, batch_id
     history: Sequence[dict] = ()  # entire project's append-only ledger
     batch_label: str = ""
@@ -62,6 +62,11 @@ def _scope(c):
         ("plan_version", "计划版本"), ("experiment_id", "实验 ID"))}
 
 
+def is_cancelled(row):
+    """The frozen plan is the authority; editing the live plan has no effect."""
+    return normalize("NFKC", row.get("status", "")).strip() in {"已取消", "取消"}
+
+
 def _identity(event):
     return event["plan_id"], event["plan_version"], event["experiment_id"], event["row_id"]
 
@@ -87,8 +92,8 @@ def _view(c):
     if not rows:
         raise ValueError("未找到可执行的计划行。")
     for item in rows.values():
-        if not all(isinstance(item.get(k, ""), str) for k in ("planned_code", "group", "detail")):
-            raise ValueError("计划编号、组别和条件摘要需为文字。")
+        if not all(isinstance(item.get(k, ""), str) for k in ("planned_code", "group", "detail", "status")):
+            raise ValueError("计划编号、组别、条件摘要和状态需为文字。")
     for item in samples.values():
         if not all(isinstance(item.get(k), str) for k in ("code", "batch_id")):
             raise ValueError("样品编号和所属批次需为文字，待核项请标空。")
@@ -102,8 +107,13 @@ def _view(c):
         _text(event.get("reason"), "执行备注", required=False)
         if not isinstance(event.get("planned_code"), str):
             raise ValueError("缺少执行时的计划编号记录。")
-        if datetime.fromisoformat(_text(event.get("at"), "执行时间")).tzinfo is None:
-            raise ValueError("执行时间缺少时区。")
+        previewed = datetime.fromisoformat(_text(event.get("at"), "登记预览时间"))
+        if previewed.utcoffset() is None:
+            raise ValueError("登记预览时间缺少时区。")
+        if "confirmed_at" in event:
+            confirmed = datetime.fromisoformat(_text(event["confirmed_at"], "登记确认时间"))
+            if confirmed.utcoffset() is None or confirmed < previewed:
+                raise ValueError("登记确认时间缺少时区或早于预览。")
         if event["project_id"] != c.project_id:
             raise ValueError("不允许跨项目复用执行记录。")
         key = _identity(event)
@@ -164,6 +174,8 @@ def preview(c: MatrixContext, decisions: Sequence[dict]) -> Proposal:
         if action == "skip":
             continue
         planned = row.get("planned_code", "")
+        if is_cancelled(row):
+            raise ValueError(f"{planned}：冻结的计划行已取消，不能登记。")
         before = states.get(rid)
         if before and (before["action"] != "defer" or action == "defer"):
             raise ValueError(f"{planned}：已经登记，不能重复确认。")
@@ -228,8 +240,12 @@ def commit(c: MatrixContext, proposal: Proposal, *,
            sample_ids: Mapping[str, str] | None = None) -> MatrixContext:
     """Return an atomic successor. Reject stale, duplicated or edited previews."""
     _check(proposal)
-    if _view(c)[-1] != proposal.source_hash:
+    rows, _, _, _, digest = _view(c)
+    if digest != proposal.source_hash:
         raise ValueError("项目或执行状态已变化，请重新打开核对，未重复登记。")
+    if any(e.get("row_id") not in rows or is_cancelled(rows[e["row_id"]])
+           for e in proposal.events):
+        raise ValueError("冻结的计划行已取消或不在本次登记范围。")
     if sample_ids is not None:
         proposal = remap_ids(proposal, sample_ids)
     result = replace(c, samples=deepcopy([*c.samples, *proposal.created]),

@@ -32,6 +32,7 @@ class ComparisonSource(Protocol):
 
 
 _SCHEMA = "ecl.compare.1"
+_PROVENANCE_SCHEMA = "ecl.compare.2"
 _METRICS = ("slope", "intercept", "r2", "observed", "predicted")
 _SOURCE_FIELDS = ("dataset_id", "experiment_id", "experiment", "sample_id", "sample",
                   "electrode_id", "electrode", "batch_id", "batch", "acquisition_id",
@@ -400,7 +401,7 @@ def _difference(a, b):
     return out
 
 
-def _evaluate(raw, *, title, target_x, confirmation):
+def _evaluate(raw, *, title, target_x, confirmation, schema=_SCHEMA):
     a, b = (_series(r) for r in raw)
     if a["project_id"] != b["project_id"] or a["id"] == b["id"]:
         raise ValueError("请选择同一项目内两份不同的拟合。")
@@ -411,6 +412,30 @@ def _evaluate(raw, *, title, target_x, confirmation):
         if target_x < 0:
             raise ValueError("浓度不能为负。")
     blockers, review, warnings = _assess(a, b)
+    extra = {}
+    if schema == _PROVENANCE_SCHEMA:
+        from .compare_policy531 import known, qualify
+        issues, method_review, notices, details, diagnostic = qualify(a, b)
+        blockers.extend(issues)
+        review.extend(method_review)
+        warnings.extend(notices)
+        if confirmation and not known(confirmation):
+            # A placeholder is not a user's scientific explanation.
+            confirmation = ""
+        if any(row.get("run_evidence_frozen") is not True
+               for group in (a, b) for row in group["sources"]):
+            eligibility = "historical"
+        elif diagnostic:
+            eligibility = "diagnostic"
+        elif not a["current"] or not b["current"]:
+            eligibility = "historical"
+        elif blockers or (review and not confirmation):
+            eligibility = "draft"
+        else:
+            eligibility = "publishable"
+        extra.update(eligibility=eligibility, blocker_details=details)
+    elif schema != _SCHEMA:
+        raise ValueError("不支持的比较记录版本。")
     compatible = not blockers and (not review or bool(confirmation))
     if not compatible:
         # Side-by-side only. Always show the original units and numbers here.
@@ -423,13 +448,13 @@ def _evaluate(raw, *, title, target_x, confirmation):
             else:
                 warnings.append("目标浓度没有实测标曲点；不插值、不外推，指标留空。")
                 break
-    return dict(schema=_SCHEMA, project_id=a["project_id"], reference_id=a["id"],
+    return dict(schema=schema, project_id=a["project_id"], reference_id=a["id"],
                 title=title, target_x=target_x, x_unit=a["x_unit"], y_unit=a["y_unit"],
                 counts=_counts(a["sources"] + b["sources"]),
                 overlap={key: len(_values(a, key) & _values(b, key)) for key in _IDENTITIES},
                 series=[a, b], deltas=[_difference(a, b)] if compatible else [],
                 warnings=warnings, blockers=blockers, requires_confirmation=review,
-                confirmation=confirmation, compatible=compatible, publishable=compatible)
+                confirmation=confirmation, compatible=compatible, publishable=compatible, **extra)
 
 
 def build_comparison(service, ids, *, reference_id=None, title="", target_x=None,
@@ -451,7 +476,8 @@ def build_comparison(service, ids, *, reference_id=None, title="", target_x=None
     if any(i not in by_id for i in ids):
         raise ValueError("原拟合不存在，不能使用其它拟合替代。")
     raw = json.loads(_json([by_id[i] for i in ids]))
-    snapshot = _evaluate(raw, title=title, target_x=target_x, confirmation=confirmation)
+    schema = _PROVENANCE_SCHEMA if getattr(service, "comparison_policy", 1) == 2 else _SCHEMA
+    snapshot = _evaluate(raw, title=title, target_x=target_x, confirmation=confirmation, schema=schema)
     snapshot.update(id=uuid4().hex, created_at=datetime.now(timezone.utc).isoformat(),
                     native_records=raw)
     snapshot["digest"] = _digest(snapshot)
@@ -476,7 +502,7 @@ def validate_snapshot(snapshot):
             raise ValueError("比较记录缺少时区。")
         native = _list(body.pop("native_records"), "冻结输入")
         replay = _evaluate(native, title=body["title"], target_x=body["target_x"],
-                           confirmation=body["confirmation"])
+                           confirmation=body["confirmation"], schema=body["schema"])
         if _json(body) != _json(replay):
             raise ValueError("冻结来源与比较结果不一致。")
     except (KeyError, AttributeError, TypeError, OverflowError) as err:
@@ -488,19 +514,31 @@ def comparison_status(service, snapshot):
     validate_snapshot(snapshot)
     try:
         by_id = _indexed(service)
-        current = all(s["id"] in by_id and s["current"]
-                      and by_id[s["id"]].get("current") is True
-                      and _digest(by_id[s["id"]]) == s["source_digest"]
-                      for s in snapshot["series"])
+        unchanged = all(s["id"] in by_id
+                        and _digest(by_id[s["id"]]) == s["source_digest"]
+                        for s in snapshot["series"])
+        current = unchanged and all(s["current"] and by_id[s["id"]].get("current") is True
+                                    for s in snapshot["series"])
     except (ValueError, TypeError, KeyError, AttributeError):
-        current = False
+        unchanged = current = False
     warnings = list(snapshot["warnings"])
+    strict = getattr(service, "comparison_policy", 1) == 2
+    legacy = strict and snapshot["schema"] != _PROVENANCE_SCHEMA
+    if legacy:
+        current = False
+        warnings.append("5.3 旧存档只读：旧格式不含 5.3.1 冻结条件证据，不允许普通导出。")
     if not current:
         warnings.append("历史比较：来源、实验条件或拟合状态已变化或无法核验。保留原记录，请重新分析。")
     if snapshot["requires_confirmation"] and not snapshot["confirmation"]:
         warnings.append("需要研究者说明实际条件的设计差异。")
     warnings.extend(snapshot["blockers"])
-    return dict(current=current, publishable=current and snapshot["publishable"], warnings=warnings)
+    status = dict(current=current, publishable=current and snapshot["publishable"], warnings=warnings)
+    if strict or snapshot["schema"] == _PROVENANCE_SCHEMA:
+        status["eligibility"] = ("historical" if legacy or not unchanged
+                                 else snapshot["eligibility"])
+        if status["eligibility"] != "publishable":
+            status["publishable"] = False
+    return status
 
 
 def require_publishable(service, snapshot):

@@ -1,4 +1,4 @@
-"""Read-only source comparison UI. Standalone preview pending Windows integration."""
+"""Frozen comparison results with explicit scientific qualification."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -16,8 +16,9 @@ from PySide6.QtWidgets import (
 
 from .compare53 import (build_comparison, comparison_status, list_candidates,
                         require_publishable, validate_snapshot)
-from .compare_output53 import (COLORS, NOTES, evidence, export_comparison, fmt,
-                               metric_rows, ordered_pair, render_chart)
+from .compare_output53 import (COLORS, EVIDENCE_SCHEMA, NOTES, evidence,
+                               export_comparison, fmt, metric_rows, ordered_pair,
+                               render_chart, source_facts)
 
 
 def _label(text="", wrap=False):
@@ -123,6 +124,7 @@ class CompareDialog(QDialog):
         self._historical = False
         self._dirty = self._busy = False
         self._row_keys = []
+        self._issue_keys = []
         self.setWindowTitle("实验比较 · 标曲与残差")
         self.resize(1150, 700)
         self.setStyleSheet("""
@@ -225,6 +227,10 @@ class CompareDialog(QDialog):
             edit.textChanged.connect(self._edited)
             form.addRow(title, edit)
         self.tabs.addTab(note_page, "观察与下一步")
+        self.issues = _table(("组", "数据编号", "待核原因", "位置"))
+        self._issues_tab = self.tabs.addTab(self.issues, "待核项")
+        self.tabs.setTabVisible(self._issues_tab, False)
+        self.issues.itemDoubleClicked.connect(self._follow_issue)
         bottom = QHBoxLayout()
         layout.addLayout(bottom)
         self.message = _label("", True)
@@ -238,7 +244,7 @@ class CompareDialog(QDialog):
         for btn in self.findChildren(QPushButton):
             btn.setAutoDefault(False)
         for name in ("a", "b", "history", "target", "rationale", "build_btn", "banner", "tabs",
-                     "plot", "summary", "info", "points", "detail", "save_btn", "export_btn", "message"):
+                     "plot", "summary", "info", "points", "detail", "issues", "save_btn", "export_btn", "message"):
             getattr(self, name).setObjectName("cmp53_" + name)
         for key, widget in self.notes.items():
             widget.setObjectName("cmp53_" + key)
@@ -329,6 +335,9 @@ class CompareDialog(QDialog):
         self.summary.setRowCount(0)
         self.points.setRowCount(0)
         self._row_keys = []
+        self._issue_keys = []
+        self.issues.setRowCount(0)
+        self.tabs.setTabVisible(self._issues_tab, False)
         self.info.clear()
         self.detail.clear()
         self.plot.reset("请先生成本次比较。")
@@ -407,30 +416,43 @@ class CompareDialog(QDialog):
         status = comparison_status(self.service, snap)
         self.snapshot = deepcopy(snap)
         self._historical = historical
+        verified_evidence = snap.get("schema") == EVIDENCE_SCHEMA
+        qualification = status.get("eligibility", snap.get("eligibility"))
         active = bool(not historical and status["current"] and status["publishable"]
-                      and snap["publishable"] and snap["compatible"])
+                      and snap["publishable"] and snap["compatible"]
+                      and (not verified_evidence or qualification == "publishable"))
         self._set_actions(active)
         pair = ordered_pair(snap)
+        review_only = (snap["requires_confirmation"] and not snap["blockers"]
+                       and not snap["confirmation"])
         if historical:
             state = "历史记录 · 只读，禁止导出"
-        elif snap["requires_confirmation"] and not snap["blockers"] and not snap["confirmation"]:
-            state = "实验条件不同 · 待确认"
-        elif not snap["compatible"]:
-            state = "条件不兼容 · 禁止叠图、保存与导出"
-        elif not status["current"]:
-            state = "来源有变化 · 禁止保存与导出"
+        elif qualification == "diagnostic":
+            state = "故障复盘 · 仅预览，不计算差值或正式导出"
+        elif review_only:
+            state = "实验方法或条件差异 · 待说明"
+        elif qualification == "historical" or (snap["compatible"] and not status["current"]):
+            state = "来源已变化或证据为旧版 · 只读，禁止导出"
         elif active:
             state = "可导出 · 描述性比较"
+        elif not snap["compatible"]:
+            state = "证据待核 · 仅预览，不计算差值或正式导出"
         else:
             state = "待确认 · 禁止保存与导出"
-        self.banner.setText(f'{state}   |   B − A    ·    {snap["created_at"]}')
+        direction = "   |   B − A" if snap["compatible"] else ""
+        self.banner.setStyleSheet("color:#1b5070; background:#e9f3f8; padding:6px;" if active else
+                                  "color:#6e4115; background:#fff3db; padding:6px;")
+        self.banner.setText(f'{state}{direction}   ·   {snap["created_at"]}')
         self.banner.setToolTip(str(snap["id"]))
-        reason = bool(snap["requires_confirmation"] and not historical and not snap["blockers"])
+        reason = bool(snap["requires_confirmation"] and not historical and not snap["blockers"]
+                      and qualification not in ("diagnostic", "historical"))
         self.rationale.setVisible(reason)
-        self.message.setText("请先核对条件并填写确认理由，再次点击比较。" if reason and not active else
+        self.message.setText("请核对两组原文，说明差异为何是有意设计，再次点击比较。" if reason and not active else
                              "冻结来源可追溯；无统计显著性判断。" if active else
                              "历史只读，切回“新比较”后重新选择。" if historical else
-                             "请检查阻断原因与科研警告。")
+                             "仅用于复盘失败的实验或制备；不得用于普通比较。" if qualification == "diagnostic" else
+                             "双击“待核项”中的记录可查看来源；补核后重新分析和比较。"
+                             if snap.get("blocker_details") else "请检查阻断原因与科研警告。")
         lines = []
         for label, values in (("阻断", snap["blockers"]), ("需确认", snap["requires_confirmation"]),
                               ("警告", [*snap["warnings"], *status["warnings"]])):
@@ -438,8 +460,25 @@ class CompareDialog(QDialog):
         if snap.get("confirmation"):
             lines.append("确认理由：" + snap["confirmation"])
         for tag, series in zip("AB", pair):
-            conditions = "；".join(dict.fromkeys(src["conditions"] or "未登记" for src in series["sources"]))
-            lines.append(f'{tag} 实验 {series.get("experiment_id")} · 批次 {series.get("batch_id")} · 实际条件：{conditions}')
+            lines.append(f'{tag} 实验 {series.get("experiment_id")} · 批次 {series.get("batch_id")}')
+            if verified_evidence:
+                groups = {}
+                for source in series["sources"]:
+                    facts = source_facts(source)
+                    actual = "；".join(str(val) if isinstance(val, str) else
+                                      json.dumps(val, ensure_ascii=False)
+                                      for val in (facts["actual"], facts["parameters"]) if val)
+                    method = str(facts["actual_protocol"] or "未登记")
+                    line = (f'{facts["condition_label"]} · 已获确认：{actual or "无"}'
+                            f' · 实际实验方法：{method}'
+                            f' · 采集 {facts["acquisition_status"]}／执行 {facts["record_status"]}'
+                            f'／制备 {facts["batch_status"]}／重复 {source.get("repeat_kind") or "未登记"}')
+                    groups.setdefault(line, []).append(source["dataset_id"])
+                for summary, ids in groups.items():
+                    lines.append(f'{tag} 数据 {"、".join(ids)}：{summary}')
+            else:
+                legacy = "；".join(dict.fromkeys(src.get("conditions") or "未登记" for src in series["sources"]))
+                lines.append(f'{tag} 旧版条件原文（不是确认实际值）：{legacy}')
         for i, s in enumerate(pair):
             lines.extend([f'{"AB"[i]} · {s["experiment"]} · 批次 {s["batch"]} · {s["analyte"]} · {s["method"]}',
                           f'{s["model"]} · {s["window"]} · 拟合 {s["fit_id"]} · 运行 {s["run_id"]}',
@@ -459,6 +498,13 @@ class CompareDialog(QDialog):
                 lines.append(label + "：" + " / ".join(map(str, counts)) +
                              f'；未登记身份的曲线 {snap["counts"]["unknown"].get(key, 0)} 条')
         self.info.setPlainText("\n".join(lines))
+        if snap.get("blocker_details"):
+            self.tabs.setTabText(self._issues_tab, f'待核项（{len(snap["blocker_details"])}）')
+            self.tabs.setTabVisible(self._issues_tab, True)
+            for issue in snap["blocker_details"]:
+                key = (issue["series"], issue["dataset_id"])
+                self._issue_keys.append(key)
+                _append(self.issues, (*key, issue["message"], issue["location"]))
         if self._row_keys:
             self.points.setCurrentCell(0, 0)
         if not snap["compatible"]:
@@ -486,6 +532,17 @@ class CompareDialog(QDialog):
         if count > 1:
             self.message.setText(f'此处有 {count} 个重叠点，当前选中 {"AB"[si]} 的一个点。请在表内切换。')
 
+    def _follow_issue(self, item):
+        if self.snapshot is None or not 0 <= item.row() < len(self._issue_keys):
+            return
+        tag, dataset_id = self._issue_keys[item.row()]
+        si = "AB".index(tag)
+        series = ordered_pair(self.snapshot)[si]
+        for pi, point in enumerate(series["points"]):
+            if dataset_id in point["dataset_ids"]:
+                self._select_point(si, pi, 1)
+                return
+
     def _point_changed(self, row, *_):
         if self.snapshot is None or not 0 <= row < len(self._row_keys):
             return
@@ -500,12 +557,31 @@ class CompareDialog(QDialog):
         for src in sources:
             def field(k):
                 return str(src.get(k) or "未登记")
-            lines.extend(("", f'实验：{field("experiment")} [{field("experiment_id")}]    条件：{field("conditions")}',
+            lines.extend(("", f'实验：{field("experiment")} [{field("experiment_id")}]',
                           f'批次：{field("batch")} [{field("batch_id")}]    样品：{field("sample")} [{field("sample_id")}]    '
                           f'电极：{field("electrode")} [{field("electrode_id")}]',
                           f'采集：{field("acquisition_id")}    数据：{field("dataset_id")}    '
                           f'重复：{field("repeat_id")} · {field("repeat_kind")}',
                           f'原始文件：{field("filename")}    SHA-256：{field("sha256")}'))
+            if self.snapshot.get("schema") == EVIDENCE_SCHEMA:
+                facts = source_facts(src)
+                label = "已确认部分" if facts["state"] == "partial" else "已确认实际"
+                lines.extend((f'条件证据：{facts["condition_label"]}',
+                              f'{label}：{facts["actual"]}' if facts["actual"] else "实际条件原文：无已确认文字",
+                              f'已确认参数：{json.dumps(facts["parameters"], ensure_ascii=False)}',
+                              f'依据：{facts["evidence_id"] or "无"} · 人员：{facts["actor"] or "未登记"}'
+                              f' · 时间 UTC：{facts["confirmed_utc"] or "未登记"}',
+                              f'确认说明：{facts["reason"] or "未登记"}',
+                              f'分析时证据 SHA-256：{facts["run_evidence_sha256"] or "未登记"}',
+                              f'实际实验方法原文：{facts["actual_protocol"] or "未登记"}',
+                              f'方法依据：{json.dumps(facts["method_evidence"], ensure_ascii=False)}',
+                              f'记录状态：采集 {facts["acquisition_status"]} · 实验 {facts["record_status"]}'
+                              f' · 制备 {facts["batch_status"]}'))
+            else:
+                lines.append(f'旧版条件原文（不是确认实际值）：{field("conditions")}')
+            for issue in self.snapshot.get("blocker_details", []):
+                if issue["series"] == "AB"[si] and issue["dataset_id"] == src.get("dataset_id"):
+                    lines.append(f'待核：{issue["message"]}')
             if any(src.get(k) for k in ("plan_id", "planned_conditions", "deviation", "replacement_reason")):
                 lines.extend([f'计划：{field("plan_id")} · 版本 {field("plan_version")} · 行 {field("row_id")}',
                               f'计划条件：{field("planned_conditions")}    偏离：{field("deviation")}',

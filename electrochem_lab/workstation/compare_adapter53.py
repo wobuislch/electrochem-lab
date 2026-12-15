@@ -6,11 +6,14 @@ The current analysis screen's selection is never promoted or modified.
 from __future__ import annotations
 
 from datetime import datetime
+from hashlib import sha256
 import math
 from pathlib import PureWindowsPath
 
 from ..desktop import analysis, project, state, units
+from .actual_conditions531 import planned_conflicts
 from .compare53 import _digest, _json
+from .compare_policy531 import inspected_facts
 from .lab_records import _DISPLAY
 from .lab_trace import LabTrace
 from .service import _view
@@ -51,7 +54,7 @@ def _signature(obj):
     return {k: v for k, v in (obj or {}).items() if k not in _DISPLAY or k == "status"}
 
 
-def _source(origin, row, events):
+def _source(origin, row, events, *, strict=False, proof=None):
     q = origin.get("acquisition") or {}
     record = origin.get("record") or {}
     plan = origin.get("plan") or {}
@@ -60,7 +63,7 @@ def _source(origin, row, events):
                   filename=PureWindowsPath(src.get("path") or "").name,
                   sha256=src["sha256"], trace_sha256=origin["trace_sha256"],
                   result_sha256=origin["result_sha256"], mapping=origin["mapping"],
-                  conditions=_conditions(origin), planned_conditions=plan.get("conditions", ""),
+                  conditions="" if strict else _conditions(origin), planned_conditions=plan.get("conditions", ""),
                   plan_id=plan.get("id", ""), plan_version=plan.get("updated_utc", ""),
                   deviation=record.get("change_reason", ""), repeat_id=q.get("replicate_id", ""),
                   repeat_kind=q.get("repeat_type", ""), acquisition_confirmed=q.get("status") == "已确认",
@@ -72,6 +75,9 @@ def _source(origin, row, events):
         item = origin.get(field) or {}
         fields[name + "_id"] = item.get("id", "")
         fields[name] = _label(item)
+    if strict:
+        _with_frozen_proof(fields, origin, proof)
+        return fields
     key = fields["experiment_id"], fields["sample_id"]
     for event in events.get(key, ()):
         if (event["at"] and datetime.fromisoformat(event["at"]) <= datetime.fromisoformat(row["run_utc"])
@@ -80,6 +86,58 @@ def _source(origin, row, events):
             if event["action"] == "replace":
                 fields["replacement_reason"] = event["reason"]
     return fields
+
+
+def _with_frozen_proof(fields, origin, proof):
+    """Expose only evidence frozen with the window, never a later association."""
+    has_proof = proof is not None
+    if has_proof and (not isinstance(proof, dict) or set(proof) != {"facts", "matrix", "digest"}):
+        raise ValueError("冻结科研依据不完整。")
+    evidence = proof["facts"] if has_proof else None
+    record = origin.get("record") or {}
+    plan = origin.get("plan") or {}
+    batch = origin.get("batch") or {}
+    acquisition = origin.get("acquisition") or {}
+    mode, scientific = inspected_facts(evidence, fields["experiment_id"])
+    confirmed_protocol = scientific.pop("protocol", "")
+    registered = record.get("protocol") or ""
+    planned = plan.get("method") or ""
+    conflicts = planned_conflicts(record, plan) if mode == "as_planned" else ()
+    confirmed_mode = mode in ("as_planned", "actual") and not conflicts
+    actual_protocol = confirmed_protocol if confirmed_mode else ""
+    fields.update(
+        run_evidence_frozen=has_proof,
+        run_evidence_sha256=proof["digest"] if has_proof else "",
+        condition_status="unconfirmed" if conflicts else mode,
+        planned_conflicts=list(conflicts),
+        condition_evidence=evidence,
+        conditions=_json(scientific) if confirmed_mode else "",
+        actual_protocol=actual_protocol,
+        method_evidence=dict(
+            status="confirmed" if actual_protocol else "unconfirmed",
+            record_id=fields["experiment_id"], evidence_id=(evidence or {}).get("evidence_id", "")
+            if confirmed_mode and confirmed_protocol else "",
+            protocol_recorded=registered, protocol_planned=planned,
+            plan_version=fields["plan_version"],
+            provenance="冻结执行记录及条件确认；不以仪器技术标签替代实验方法。"),
+        batch_status=batch.get("status", ""),
+        record_status=record.get("status", ""),
+        acquisition_status=acquisition.get("status", ""),
+        frozen_analysis_input=origin.get("conditions"),
+    )
+    event = proof["matrix"] if has_proof else None
+    if event:
+        frozen = (event.get("project_id"), event.get("experiment_id"), event.get("sample_id"),
+                  event.get("plan_id"), event.get("batch_id"))
+        expected = ((origin.get("project") or {}).get("id"), fields["experiment_id"], fields["sample_id"],
+                    fields["plan_id"], fields["batch_id"])
+        if (frozen != expected or event.get("action") == "defer" or not event.get("event_id")
+                or not event.get("confirmed_at")):
+            raise ValueError("冻结登记事件与分析输入的实验、样品、计划或批次不符。")
+        fields.update(_fields(event, "row_id event_id planned_code plan_version confirmed_at code"))
+        fields["registration_evidence"] = event
+        if event["action"] == "replace":
+            fields["replacement_reason"] = event["reason"]
 
 
 def _settings(fit, rows):
@@ -143,6 +201,10 @@ class CompareSource:
         self.service = service
 
     @property
+    def comparison_policy(self):
+        return getattr(self.service, "comparison_policy", 1)
+
+    @property
     def project_id(self):
         return self.service.project["id"]
 
@@ -172,9 +234,12 @@ class CompareSource:
             extra = data.get("extra53", {})
             failed.update(extra.get("failed_fit_ids", []))
             events = {}
-            for event in extra.get("matrix", {}).get("history", []):
-                if event["action"] != "defer" and event["sample_id"] and event["project_id"] == data["id"]:
-                    events.setdefault((event["experiment_id"], event["sample_id"]), []).append(event)
+            extension = data.get("extra531", {})
+            strict = self.comparison_policy == 2
+            if not strict:
+                for event in extra.get("matrix", {}).get("history", []):
+                    if event["action"] != "defer" and event["sample_id"] and event["project_id"] == data["id"]:
+                        events.setdefault((event["experiment_id"], event["sample_id"]), []).append(event)
             records = []
             for rid, full in data["lab52"]["run_links"].items():
                 for fid in full["fits"]:
@@ -188,14 +253,18 @@ class CompareSource:
                         selected = set(run["fit"]["dataset_ids"])
                         excluded = [dict(dataset_id=i["dataset_id"], reason="该次分析中未选入此标曲；未另记原因")
                                     for i in full["inputs"] if i["dataset_id"] not in selected]
-                        record = self._record(trace, run, rows, datasets, projected, failed, events,
-                                              verify=wanted is not None)
+                        record = self._record(
+                            trace, run, rows, datasets, projected, failed, events,
+                            verify=wanted is not None, strict=strict,
+                            proof=extension.get("run", {}).get(rid, {}),
+                            facts=extension.get("facts", {}))
                         records.append(dict(record, excluded=excluded))
                     except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError) as err:
                         raise ValueError("冻结拟合字段缺失或损坏，无法可靠定位来源。") from err
             return records
 
-    def _record(self, trace, run, rows, datasets, projected, failed, events, verify):
+    def _record(self, trace, run, rows, datasets, projected, failed, events, *,
+                verify, strict, proof, facts):
         fit = run["fit"]
         _checked_fit(run, rows)
         reason = _data_status(projected, fit, run["params"], failed, verify)
@@ -219,7 +288,17 @@ class CompareSource:
                 reason = reason or "该记录为失败或作废实验。"
             points.append(dict(x=fit["concentrations"][i], y=fit["y"][i],
                                predicted=fit["fitted"][i], residual=fit["residuals"][i], dataset_ids=[did]))
-            sources.append(_source(origin, row, events))
+            run_proof = proof.get(did)
+            if strict and run_proof is not None:
+                expected = sha256(project._dump([self.project_id, fit["run_id"], did,
+                                                run_proof["facts"], run_proof["matrix"]])).hexdigest()
+                if run_proof.get("digest") != expected:
+                    raise ValueError("分析时冻结的条件或登记依据摘要不一致。")
+            source = _source(origin, row, events, strict=strict, proof=run_proof)
+            if strict and source["run_evidence_frozen"] and (
+                    source["condition_evidence"] != facts.get(source["experiment_id"])):
+                reason = reason or "实验条件确认依据已更新；请在新依据下重新分析。"
+            sources.append(source)
             warnings.extend(row.get("warnings", []))
         if reason:
             warnings.append(reason)

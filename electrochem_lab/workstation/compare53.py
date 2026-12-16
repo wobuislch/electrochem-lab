@@ -509,14 +509,22 @@ def validate_snapshot(snapshot):
         raise ValueError("比较记录不完整或字段格式错误。") from err
 
 
+def _source_matches(adapter, series, live, frozen):
+    """Current-source comparison, without rewriting the archived proof."""
+    if _digest(live) == series["source_digest"]:
+        return True
+    equivalence = getattr(adapter, "matches_source_display_only", None)
+    return (callable(equivalence) and _digest(frozen) == series["source_digest"]
+            and equivalence(live, frozen) is True)
+
+
 def comparison_status(service, snapshot):
     """Does the original evidence still exist, unchanged and valid? No file IO."""
     validate_snapshot(snapshot)
     try:
         by_id = _indexed(service)
-        unchanged = all(s["id"] in by_id
-                        and _digest(by_id[s["id"]]) == s["source_digest"]
-                        for s in snapshot["series"])
+        unchanged = all(s["id"] in by_id and _source_matches(service, s, by_id[s["id"]], raw)
+                        for s, raw in zip(snapshot["series"], snapshot["native_records"], strict=True))
         current = unchanged and all(s["current"] and by_id[s["id"]].get("current") is True
                                     for s in snapshot["series"])
     except (ValueError, TypeError, KeyError, AttributeError):

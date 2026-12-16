@@ -12,7 +12,7 @@ from pathlib import PureWindowsPath
 
 from ..desktop import analysis, project, state, units
 from .actual_conditions531 import planned_conflicts
-from .compare53 import _digest, _json
+from .compare53 import _digest, _json, _source_matches
 from .compare_policy531 import inspected_facts
 from .lab_records import _DISPLAY
 from .lab_trace import LabTrace
@@ -211,14 +211,32 @@ class CompareSource:
     def comparison_records(self):
         return self._read()
 
+    def matches_source_display_only(self, live, frozen):
+        """Only 5.8+: distinguish the active slot badge from scientific provenance."""
+        if getattr(self.service, "comparison_display_independent", False) is not True:
+            return False
+        if live.get("current") is not True or frozen.get("current") is not True:
+            return False
+        notice = "显式选取当时记录，不代表当前拟合槽。"
+        def scientific(row):
+            # No field affecting science is discarded. Only the live slot
+            # badge and exactly its accompanying warning may differ.
+            return {**row, "historical": False,
+                    "warnings": [msg for msg in row["warnings"] if msg != notice]}
+        return _json(scientific(live)) == _json(scientific(frozen))
+
     def verify_comparison(self, snapshot):
         # Authoritative operation: also verify full trace and archive hashes,
         # restricted to the two selected fit subsets. No external files opened.
-        wanted = {(s["run_id"], s["fit_id"]): s["source_digest"] for s in snapshot["series"]}
+        wanted = {(s["run_id"], s["fit_id"]):(s,native)
+                  for s,native in zip(snapshot["series"],snapshot["native_records"],strict=True)}
         verified = self._read(wanted)
-        if (len(verified) != len(wanted) or any(
-                not r["current"] or _digest(r) != wanted[(r["run_id"], r["fit_id"])] for r in verified)):
+        if len(verified) != len(wanted):
             raise ValueError("比较来源发生变化，不能发布。")
+        for rec in verified:
+            series,native = wanted[(rec["run_id"],rec["fit_id"])]
+            if not rec["current"] or not _source_matches(self,series,rec,native):
+                raise ValueError("比较来源发生变化，不能发布。")
 
     def _read(self, wanted=None):
         svc = self.service
@@ -236,6 +254,10 @@ class CompareSource:
             events = {}
             extension = data.get("extra531", {})
             strict = self.comparison_policy == 2
+            retired = set()
+            if getattr(svc,"comparison_display_independent",False) is True:
+                from .identity_impact58 import retired_identity_inputs
+                retired = retired_identity_inputs(data)
             if not strict:
                 for event in extra.get("matrix", {}).get("history", []):
                     if event["action"] != "defer" and event["sample_id"] and event["project_id"] == data["id"]:
@@ -257,14 +279,14 @@ class CompareSource:
                             trace, run, rows, datasets, projected, failed, events,
                             verify=wanted is not None, strict=strict,
                             proof=extension.get("run", {}).get(rid, {}),
-                            facts=extension.get("facts", {}))
+                            facts=extension.get("facts", {}), retired=retired)
                         records.append(dict(record, excluded=excluded))
                     except (KeyError, IndexError, TypeError, AttributeError, ArithmeticError) as err:
                         raise ValueError("冻结拟合字段缺失或损坏，无法可靠定位来源。") from err
             return records
 
     def _record(self, trace, run, rows, datasets, projected, failed, events, *,
-                verify, strict, proof, facts):
+                verify, strict, proof, facts, retired):
         fit = run["fit"]
         _checked_fit(run, rows)
         reason = _data_status(projected, fit, run["params"], failed, verify)
@@ -275,6 +297,8 @@ class CompareSource:
         points, sources = [], []
         for i, (row, origin) in enumerate(zip(rows, run["inputs"], strict=True)):
             did = row["dataset_id"]
+            if (fit["run_id"],did) in retired:
+                reason = reason or "此拟合使用了后来更正关联的曲线；即使恢复旧编号，仍须新运行。"
             if verify:
                 project.archived_bytes(datasets[did])
                 if (analysis._digest(row["x"], row["y"]) != row["result_sha256"]

@@ -327,8 +327,14 @@ def _wrap_lines(entries, width=111):
     return lines
 
 
-def _footer(snapshot, status, timestamp):
+def _footer(snapshot, status, timestamp, *, width=111, figure_mark=None):
     info = [f'比较 {snapshot["id"]}  |  {snapshot["created_at"]}  |  导出 {timestamp}']
+    if figure_mark is not None:
+        info = [f'比较条目 {figure_mark["entry_id"]}',
+                (f'图稿 {figure_mark["draft_id"]}' if figure_mark.get("draft_id") else "图稿版式预览"),
+                f'比较快照 {snapshot["id"]} · 冻结来源',
+                (f'出图时间 UTC {timestamp}' if timestamp else "仅预览，不代表已导出"),
+                "描述性比较，不据此认定显著性或独立重复。"]
     for label, s in zip("AB", ordered_pair(snapshot)):
         info.append(f'{label}   拟合 {s["fit_id"]}   |   运行 {s["run_id"]}')
         info.append(f'{label}   {s["experiment"]} · 批次 {s["batch"]}   |   {s.get("fit_time") or "时间未登记"}'
@@ -348,13 +354,29 @@ def _footer(snapshot, status, timestamp):
                                    *snapshot["requires_confirmation"]]))
     info.extend(["警告：" + ("；".join(warnings) or "无"),
                  "确认理由：" + (snapshot["confirmation"] or "无需确认")])
-    lines = _wrap_lines(info)
-    if len(lines) > 45:
+    lines = _wrap_lines(info, width=width)
+    if len(lines) > (130 if figure_mark is not None else 45):
         raise ValueError("来源和警告超过单图承载范围，请导出完整对照表。")
     return lines
 
 
-def render_chart(snapshot, *, status, history=False, file_type="png", timestamp=None):
+def _preview_footer(snapshot, status, mark, pair):
+    """Compact stamps for the Studio canvas; SVG continues to carry full evidence."""
+    def short(value):
+        return "…" + value[-10:]
+    draft = f'图稿 {short(mark["draft_id"])}' if mark.get("draft_id") else "版式尚未绑定图稿"
+    warnings = dict.fromkeys([*snapshot["warnings"], *status["warnings"], *snapshot["requires_confirmation"]])
+    suffix = f"警告／限制 {len(warnings)} 项" if warnings else "无附加警告"
+    return [
+        f'比较条目 {short(mark["entry_id"])}  ·  {draft}',
+        f'A 拟合 {short(pair[0]["fit_id"])}  ·  B 拟合 {short(pair[1]["fit_id"])}',
+        "仅描述性比较，不据此认定显著性或独立重复。",
+        f"{suffix}  ·  完整说明见来源详情",
+    ]
+
+
+def render_chart(snapshot, *, status, history=False, file_type="png", timestamp=None,
+                 figure_style=None, figure_mark=None, figure_preview=False):
     """A single rendering feeds both the display and exports. Hits in image pixels.
 
     Supplying an export timestamp enables the full evidence footer. Regression
@@ -367,31 +389,70 @@ def render_chart(snapshot, *, status, history=False, file_type="png", timestamp=
         raise ValueError("口径不兼容，不绘制叠加图。")
     if file_type not in ("png", "svg", "pdf"):
         raise ValueError("不支持的图格式。")
+    if figure_preview and (figure_style is None or timestamp is not None or file_type != "png"):
+        raise ValueError("紧凑版式只用于 Studio 预览，不用于导出。")
     pair = ordered_pair(snapshot)
-    detail = _footer(snapshot, status, timestamp) if timestamp else []
+    detail = _footer(snapshot, status, timestamp) if timestamp and figure_style is None else []
     height = 5.8 + .207 * len(detail) if detail else 7.2
+    width = 10
+    colors, linewidth, font_size = COLORS, 1.75, 11 if detail else 13
+    footer_step, footer_size = .207, 8.5
+    if figure_style is not None:
+        if figure_mark is None:
+            raise ValueError("比较图稿须有确切条目标识。")
+        width = figure_style["width_mm"] / 25.4
+        font_size = figure_style["font_pt"]
+        footer_size = font_size - 2
+        footer_step = (footer_size + 3.4) / 72
+        # Footer grows to accommodate full warnings instead of clipping them.
+        char_width = min(111, int((width - .24) * 72 / max(footer_size * .85, 1)))
+        if figure_preview:
+            detail = _preview_footer(snapshot, status, figure_mark, pair)
+            footer_step = .165
+            height = 5.04
+        else:
+            detail = _footer(snapshot, status, timestamp, width=char_width, figure_mark=figure_mark)
+            height = 4.80 + footer_step * len(detail)
+        linewidth = figure_style["line_pt10"] / 10
+        if figure_style["palette"] == "teal_plum":
+            colors = ("#197579", "#80436E")
     families = {f.name for f in font_manager.fontManager.ttflist}
     font = next((s for s in ("Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans CJK JP",
                                "SimHei", "PingFang SC") if s in families), "DejaVu Sans")
     options = {"font.family": [font, "DejaVu Sans"], "text.parse_math": False,
-               "text.usetex": False, "font.size": 11 if detail else 13, "axes.edgecolor": "#C5D0D9",
+               "text.usetex": False, "font.size": font_size, "axes.edgecolor": "#C5D0D9",
                "axes.labelcolor": "#31455B", "text.color": "#223C53",
                "xtick.color": "#445970", "ytick.color": "#445970", "axes.unicode_minus": False}
     with rc_context(options):
-        fig = Figure(figsize=(10, height), dpi=135)
+        fig = Figure(figsize=(width, height), dpi=135)
         canvas = FigureCanvasAgg(fig)
         signal, residual = fig.subplots(2, 1, sharex=True, height_ratios=(2.2, 1))
         fig.subplots_adjust(left=.137, right=.965, top=1-.79 / height,
                             bottom=1-5.13 / height if detail else .111, hspace=.18)
         condition = ("历史快照" if history else "来源已改变" if not status["current"] else
                      "已核对冻结来源" if status["publishable"] else "待确认，不能导出")
-        fig.text(.046, 1-.26/height, "标曲与残差    /    B − A", fontsize=14, weight="bold")
-        fig.text(.96, 1-.26/height, condition + "   ·   描述性比较", ha="right", fontsize=10)
+        if figure_style is None:
+            fig.text(.046, 1-.26/height, "标曲与残差    /    B − A", fontsize=14, weight="bold")
+            fig.text(.96, 1-.26/height, condition + "   ·   描述性比较", ha="right", fontsize=10)
+        else:
+            fig.subplots_adjust(left=.153, right=.969, top=1-.96/height,
+                                bottom=1-(4.10 if figure_preview else 4.25)/height, hspace=.24)
+            fig.text(.04, 1-.24/height, "标曲与残差    /    B − A",
+                     fontsize=font_size + 2, weight="bold")
+            visible = ("历史图稿 · 只读 · 不可导出" if history else
+                       "比较图稿 · 已核对冻结来源 · 描述性比较" if timestamp else
+                       "比较图稿 · 预览 · 描述性比较")
+            fig.text(.04, 1-.45/height, visible, fontsize=font_size,
+                     weight="bold" if history else "normal",
+                     color="#953D34" if history else "#31455B")
         if pair[0]["model"] == "log10":
             signal.set_xscale("log")
         for ax in (signal, residual):
             ax.spines[["right", "top"]].set_visible(False)
-            ax.grid(True, color="#E5ECF1", linewidth=.8)
+            if figure_style is None or figure_style["grid"]:
+                ax.grid(True, color="#E5ECF1", linewidth=.8)
+            else:
+                ax.grid(False)
             ax.set_axisbelow(True)
             ax.margins(x=.055, y=.17)
         residual.axhline(0, lw=1.0, color="#718297", ls="--")
@@ -406,20 +467,22 @@ def render_chart(snapshot, *, status, history=False, file_type="png", timestamp=
             name = title + " · " + (label[:12] + "…" if len(label) > 13 else label)
             pts = sorted(s["points"], key=lambda p: p["x"])
             xx = [p["x"] for p in pts]
-            signal.plot(xx, [p["predicted"] for p in pts], color=COLORS[i],
-                        lw=1.75, ls="--" if i else "-", label=name + "  拟合")
+            signal.plot(xx, [p["predicted"] for p in pts], color=colors[i],
+                        lw=linewidth, ls="--" if i else "-", label=name + "  拟合")
             for axis, key in ((signal, "y"), (residual, "residual")):
-                axis.plot(xx, [p[key] for p in pts], color=COLORS[i], ls="None",
+                axis.plot(xx, [p[key] for p in pts], color=colors[i], ls="None",
                           marker="s" if i else "o", markersize=5 if i else 9,
-                          markeredgewidth=1.6, markerfacecolor=COLORS[i] if i else "none",
+                          markeredgewidth=1.6, markerfacecolor=colors[i] if i else "none",
                           label=("B" if i else "A") + "  观测")
                 for j, p in enumerate(s["points"]):
                     if p[key] is not None:
                         pixels.append((axis, p["x"], p[key], i, j))
-        signal.legend(loc="lower left", ncol=4, bbox_to_anchor=(0, 1.02),
-                      borderaxespad=0, frameon=False, fontsize=10, columnspacing=1.0)
+        signal.legend(loc="lower left", ncol=4 if figure_style is None else 2,
+                      bbox_to_anchor=(0, 1.02), borderaxespad=0, frameon=False,
+                      fontsize=10 if figure_style is None else font_size - 1, columnspacing=1.0)
         for i, line in enumerate(detail):
-            fig.text(.046, 1 - (5.85 + .207*i)/height, line, fontsize=8.5)
+            start = 5.85 if figure_style is None else 4.43 if figure_preview else 4.80
+            fig.text(.046, 1 - (start + footer_step*i)/height, line, fontsize=footer_size)
         canvas.draw()
         hits = []
         for axis, x, y, idx, j in pixels:
@@ -439,6 +502,18 @@ def render_chart(snapshot, *, status, history=False, file_type="png", timestamp=
                     refs[k]["evidence"] = [
                         {"dataset_id": src["dataset_id"], "repeat_kind": src.get("repeat_kind"),
                          **source_facts(src)} for src in s["sources"]]
+            if figure_mark is not None:
+                refs["figure_draft"] = figure_mark
+                refs["figure_style"] = figure_style
+                refs["frozen_plot"] = {
+                    "direction": "B−A", "x_unit": snapshot["x_unit"],
+                    "y_unit": snapshot["y_unit"], "target_x": snapshot["target_x"],
+                    "series": [
+                        {"role": role, "model": series["model"], "points": [
+                            {k: point[k] for k in ("x", "y", "predicted", "residual", "dataset_ids")}
+                            for point in series["points"]]}
+                        for role, series in zip("AB", pair, strict=True)],
+                }
             key = "Subject" if file_type == "pdf" else "Description"
             fig.savefig(out, format=file_type, dpi=250, metadata={key: _json(refs)})
         fig.clear()

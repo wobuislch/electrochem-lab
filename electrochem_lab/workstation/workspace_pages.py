@@ -430,8 +430,12 @@ def _style_studio_series(series,style):
 def _publish_studio(service,filename,ids,options,style):
     # Legacy publication renderer; authenticate the complete series through the application service.
     from ..desktop import exporter,project
+    from .lab_trace import guard_output
+    target=project._local(filename)
+    guard_output(service.project,target)
     series=service.series(ids,**options,verify=True)
-    return exporter.export_plot(project._local(filename),_style_studio_series(series,style),style)
+    guard_output(service.project,target)
+    return exporter.export_plot(target,_style_studio_series(series,style),style)
 
 
 def _render_studio(series,style):
@@ -626,8 +630,7 @@ class StudioPage(QWidget):
         if not Path(filename).suffix:
             filename+="."+(selected.split("*.")[-1].rstrip(")") if "*." in selected else "svg")
         self.host.run("导出图稿",lambda:_publish_studio(self.host.service,filename,ids,options,style),
-                      lambda _r:(self.host.export_finished(filename) if hasattr(self.host,"export_finished")
-                                 else self.host.status(f"图稿已导出：{filename}")))
+                      lambda _r:self.host.status(f"图稿文件已导出（此入口未登记回执）：{filename}"))
 
 
 class WorkflowPage(QWidget):

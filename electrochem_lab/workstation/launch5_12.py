@@ -11,7 +11,7 @@ from .profile5_12 import SUFFIX, VERSION, settings_dir
 
 
 def main(argv=None):
-    cli = argparse.ArgumentParser(prog="ElectroChem Lab 5.12")
+    cli = argparse.ArgumentParser(prog="ElectroChem Lab 5.12.1")
     cli.add_argument("project", nargs="?", type=Path)
     cli.add_argument("--version", action="version", version=VERSION)
     cli.add_argument("--verify-synthetic", type=Path, help=argparse.SUPPRESS)
@@ -29,7 +29,7 @@ def main(argv=None):
                 return 2
             dest.mkdir(parents=True, exist_ok=False)
             out = dest
-            os.environ["ELECTROCHEM_LAB5_12_STATE"] = str(out/"state")
+            os.environ["ELECTROCHEM_LAB5_12_1_STATE"] = str(out/"state")
             os.environ["MPLCONFIGDIR"] = str(out/"mpl")
         os.environ.setdefault("MPLCONFIGDIR", str(settings_dir()/"mpl"))
         from matplotlib.backends import backend_agg, backend_pdf, backend_svg
@@ -40,12 +40,12 @@ def main(argv=None):
         QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
         if out:
             QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeDialogs, True)
-        app = QApplication(["ElectroChem Lab Workstation 5.12 Preview"])
-        app.setApplicationName("ElectroChem Lab Workstation 5.12 Preview")
+        app = QApplication(["ElectroChem Lab Workstation 5.12.1 Preview"])
+        app.setApplicationName("ElectroChem Lab Workstation 5.12.1 Preview")
         app.setApplicationVersion(VERSION)
         app.setOrganizationName("ElectroChem Lab")
         if out:
-            from tools.phase5_12_qa import run
+            from tools.phase5_12_1_qa import run
             return run(app,out)
         w = MainWindow512()
         w.show()

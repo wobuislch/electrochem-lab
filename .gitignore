@@ -24,3 +24,6 @@ State/
 *.png
 *.svg
 *.pdf
+
+# Independent local preview state and working data.
+/Workstation_5_13_Local/

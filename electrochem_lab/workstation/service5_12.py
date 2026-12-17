@@ -55,6 +55,10 @@ class Workstation512(Workstation511):
             return [{**row, "project_saved": row["id"] in self._durable_receipt_ids}
                     for row in receipts_for(self.project, entry_id)]
 
+    def verify_saved_csv_file(self, entry_id, receipt_id, target, *, cancelled=None):
+        from .comparison_csv_check5121 import verify_saved_csv_file
+        return verify_saved_csv_file(self, entry_id, receipt_id, target, cancelled=cancelled)
+
     def comparison_csv_impact(self, impact, *, event_at=None):
         from .comparison_export_impact512 import affected_csv_receipts
         with self._lock:

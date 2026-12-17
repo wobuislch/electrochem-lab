@@ -74,6 +74,30 @@ def _compare_csv_impact_text(service, impact, *, event_at=None):
     return _lines(*output)
 
 
+def _figure_publication_impact_text(service, impact, *, event_id=None):
+    """Optional 5.14 projection; don't rewrite a correction event or read any SVG."""
+    read = getattr(service, "figure_publication_impact", None)
+    if not callable(read):
+        return ""
+    try:
+        rows = read(impact, event_id=event_id)
+        if not isinstance(rows, list):
+            raise ValueError("invalid SVG impact projection")
+        output = [f"已随工程保存的比较 SVG 回执 · {len(rows)} 项"]
+        for item in rows:
+            output.extend((
+                f'  回执 {item["id"]} · 图稿 {item["draft_id"]}',
+                f'  比较条目 {item["entry_id"]} · 导出 {item["exported_at"]}',
+                f'  SHA-256：{item["sha256"]}',
+            ))
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        return "无法核对已保存的比较 SVG 回执；不能视作没有。"
+    output.append("只列已正式保存、在确切影响范围内的回执，不核对文件位置、是否仍存在或发布资格。")
+    if event_id is not None:
+        output.append("历史按本工程的登记顺序，只列更正前已有的出件；不证明当时已正式保存工程。")
+    return _lines(*output)
+
+
 class IdentityRebindDialog58(QDialog):
     """A modal form won't write until the precise proposal is reviewed and confirmed."""
 
@@ -240,6 +264,7 @@ class IdentityRebindDialog58(QDialog):
             self.effects.setPlainText(_lines(
                 _impact_text(impact),
                 _compare_csv_impact_text(self.service, impact),
+                _figure_publication_impact_text(self.service, impact),
                 _issues(proposal.get("warnings")),
                 "记录人："+proposal["actor"], "更正依据："+proposal["reason"],
             ))
@@ -334,6 +359,7 @@ class IdentityRebindHistory58(QDialog):
             _impact_text(event["impact"]),
             _compare_csv_impact_text(self._csv_impact_service, event["impact"],
                                      event_at=event.get("confirmed_at") or ""),
+            _figure_publication_impact_text(self._csv_impact_service, event["impact"], event_id=event["id"]),
         ))
 
 

@@ -99,7 +99,8 @@ def _stat_stamp(s):
     return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
 
 
-def _measure(path, size, check_cancel):
+def _measure_sizes(path, accepts_size, check_cancel, *, payload_limit=None):
+    """Hash one ordinary handle only if its stable size passes the caller's gate."""
     # Refuse redirected drives before walking path components. The stamp/handle
     # checks detect ordinary changes; this is not a filesystem security sandbox.
     file = _absolute(path)
@@ -112,7 +113,8 @@ def _measure(path, size, check_cancel):
 
     before = current_path_stamp()
     check_cancel()
-    if before[2] != size:
+    size = before[2]
+    if (payload_limit is not None and size > payload_limit) or not accepts_size(size):
         if current_path_stamp() != before:
             raise _FileChanged("核验期间文件已变化，请重新选择。")
         return before[2], None
@@ -136,11 +138,18 @@ def _measure(path, size, check_cancel):
             digest.update(block)
             remaining -= len(block)
         check_cancel()
-        if os.read(fd, 1) or _stat_stamp(os.fstat(fd)) != handle_before or current_path_stamp() != before:
+        # At a caller's exact hard limit, confirm the ending file stamp without
+        # asking the handle for even one more byte. The CSV path is unchanged.
+        extra = (payload_limit is None or size < payload_limit) and os.read(fd, 1)
+        if extra or _stat_stamp(os.fstat(fd)) != handle_before or current_path_stamp() != before:
             raise _FileChanged("核验期间文件已变化，请重新选择。")
         return size, digest.hexdigest()
     finally:
         os.close(fd)
+
+
+def _measure(path, size, check_cancel):
+    return _measure_sizes(path, lambda observed: observed == size, check_cancel)
 
 
 def verify_saved_csv_file(service, entry_id, receipt_id, target, *, cancelled=None):

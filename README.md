@@ -1,11 +1,11 @@
-# ElectroChem Lab 5.13 · Source snapshot
+# ElectroChem Lab 5.14 · 源码快照
 
-This private repository stores the generic source and selected synthetic tests for the independent 5.13 preview, not scientific data, saved projects, research exports, local history, logs, packaged executables, or personal settings.
+该私有快照只含通用源码与选定的合成测试，不含研究数据、保存的项目、出件、日志、构建脚本或安装包。
 
-- **Resume an exact figure.** An explicitly chosen formally saved comparison can become a versioned figure layout. Reopening restores the same frozen A/B observations, model curves, residuals, units and source IDs without a new fit. A layout can be reused without inheriting samples or results.
-- **Keep provenance and publication distinct.** Exporting a current eligible figure creates a new SVG; an exact file receipt is separate and requires a project save. A corrected source can make the old figure historical without changing any previous file. A receipt is not a signature or a scientific conclusion.
-- **Protect earlier work.** Open an .ecl5_12 project only as an explicit independent .ecl5_13 copy. Older stable entries are not replaced by this preview.
+- 从正确的本地工程主动选择一份普通 SVG，长度与 SHA-256 必须唯一匹配已保存的回执才展示确切图稿、当时的比较依据与后续更正。应用不打开或渲染这个 SVG，也不搜索目录或保存路径。
+- 旧图字节匹配与当前科研资格分开。配表只显示同一个比较条目的已保存 CSV 回执元数据，不核验 CSV 文件。
+- 纠错审阅和历史显示准确的受影响 SVG 回执。此预览不重写旧事件、不改变 5.13 工程格式、不恢复出件；未登记、重绘、截图或另存改字节的图不猜测。
 
-With the pinned Windows scientific dependencies installed (see the requirements files), run: python -B -m electrochem_lab.workstation.launch5_13. Use isolated ELECTROCHEM_LAB5_13_STATE and MPLCONFIGDIR directories during development. Run: python -B -m unittest discover -s tests -v. The included tests use synthetic data. Packaged acceptance helpers and the Windows distribution are not part of this source snapshot.
+安装仓库要求文件列出的固定依赖，使用 python -B -m electrochem_lab.workstation.launch5_14 启动；开发可设独立的 ELECTROCHEM_LAB5_14_STATE 和 MPLCONFIGDIR。运行 python -B -m unittest discover -s tests -v 测试。所有随附测试均为合成数据，包及本机专用验收入口不在这个仓库。
 
-Keep all research datasets, project archives, screenshots, outputs, private paths, and credentials out of this repository.
+勿提交实验材料、真实工程或个人设置。本版本不是数字签名、发稿许可或跨工程搜索工具。

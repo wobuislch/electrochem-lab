@@ -53,6 +53,27 @@ def _impact_text(impact):
     return _lines(*content)
 
 
+def _compare_csv_impact_text(service, impact, *, event_at=None):
+    """Optional 5.12 presentation only; never changes an older impact receipt."""
+    read = getattr(service, "comparison_csv_impact", None)
+    if not callable(read):
+        return ""
+    try:
+        rows = read(impact, event_at=event_at)
+        if not isinstance(rows, list):
+            raise ValueError("invalid impact projection")
+        output = [f"已随工程保存的比较 CSV 回执 · {len(rows)} 项"]
+        for item in rows:
+            output.extend((f'  回执 {item["id"]} · 导出 {item["exported_at"]}',
+                           f'  SHA-256：{item["sha256"]}'))
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        return "暂无法核对已保存的比较 CSV 回执；不能视作没有。"
+    output.append("只列确切关联且已随工程保存的回执；未登记输出不明，不核对文件位置、是否仍存在或发布资格。")
+    if event_at is not None:
+        output.append("历史仅按不晚于该次更正的导出时间筛选；不证明当时已写入正式工程。")
+    return _lines(*output)
+
+
 class IdentityRebindDialog58(QDialog):
     """A modal form won't write until the precise proposal is reviewed and confirmed."""
 
@@ -218,6 +239,7 @@ class IdentityRebindDialog58(QDialog):
             impact = proposal["impact"]
             self.effects.setPlainText(_lines(
                 _impact_text(impact),
+                _compare_csv_impact_text(self.service, impact),
                 _issues(proposal.get("warnings")),
                 "记录人："+proposal["actor"], "更正依据："+proposal["reason"],
             ))
@@ -267,6 +289,7 @@ class IdentityRebindDialog58(QDialog):
 class IdentityRebindHistory58(QDialog):
     def __init__(self, service, experiment_id, dataset_id, parent=None):
         super().__init__(parent)
+        self._csv_impact_service = service
         _bounded_dialog(self,"此曲线的身份更正历史 · 只读",900,660)
         self._records = {}
         layout = QVBoxLayout(self)
@@ -309,6 +332,8 @@ class IdentityRebindHistory58(QDialog):
             "更正前：",_identity_text(event["before"],event.get("before_identity")),
             "更正后：",_identity_text(event["after"],event.get("after_identity")),
             _impact_text(event["impact"]),
+            _compare_csv_impact_text(self._csv_impact_service, event["impact"],
+                                     event_at=event.get("confirmed_at") or ""),
         ))
 
 

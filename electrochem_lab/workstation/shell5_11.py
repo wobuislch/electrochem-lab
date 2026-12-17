@@ -1,5 +1,5 @@
 """Wire revision lineage into the existing comparison workspace."""
-from PySide6.QtWidgets import QFileDialog, QPushButton
+from PySide6.QtWidgets import QFileDialog, QLabel, QPushButton
 
 from .compare_adapter53 import CompareSource
 from .comparison_lineage_view511 import ComparisonLineageMixin511
@@ -7,10 +7,11 @@ from .lab_trace import guard_output
 from .profile5_11 import SUFFIX, VERSION, settings_dir
 from .research_view55 import CompareDialog55
 from .service5_11 import Workstation511
+from .source_copy_view5_11_3 import SourceCopyMixin
 from .shell510 import CompareDialog510, MainWindow510
 
 
-class CompareDialog511(ComparisonLineageMixin511, CompareDialog55):
+class CompareDialog511(SourceCopyMixin, ComparisonLineageMixin511, CompareDialog55):
     """Ordinary comparison and history; no revisions are inferred."""
 
 
@@ -20,6 +21,10 @@ class RevisionCompareDialog511(ComparisonLineageMixin511, CompareDialog510):
     def __init__(self, *args, **kwargs):
         self._revision_saved = False
         super().__init__(*args, **kwargs)
+        # This label explains the handoff, not current scientific or output state.
+        self.findChild(QLabel, "j510_normal_handoff").setText(
+            "A 为参照，B 为对比（B − A）。旧说明未带入；当前状态见下方结果栏。"
+        )
         self.save_btn.setText("保存带来路的比较")
         self.save_btn.setToolTip("同时记录本次比较和确切的原比较及重算来路。请另存工程以保留。")
 
@@ -46,6 +51,8 @@ class MainWindow511(MainWindow510):
     project_suffix = SUFFIX
     project_filter = "科研工作站 5.11 候选工程 (*.ecl5_11)"
     workstation_type = Workstation511
+    comparison_dialog_type = CompareDialog511
+    revision_comparison_dialog_type = RevisionCompareDialog511
 
     def __init__(self, state_dir=None, prompt_recovery=True):
         super().__init__(state_dir=state_dir or settings_dir(), prompt_recovery=prompt_recovery)
@@ -81,7 +88,7 @@ class MainWindow511(MainWindow510):
         project, epoch = service.project, service.generation
         try:
             items = service.research_comparisons()
-            dialog = CompareDialog511(CompareSource(service), self, history=items,
+            dialog = self.comparison_dialog_type(CompareSource(service), self, history=items,
                 save=service.save_comparison, export_safe=lambda output: guard_output(project, output),
                 current_evidence=service.source_current_evidence,
                 open_research=lambda key: self.open_research(key, navigate=False))
@@ -108,7 +115,7 @@ class MainWindow511(MainWindow510):
         project, epoch = service.project, service.generation
         try:
             ready = service.recheck_comparison_revision_seed(seed)
-            dialog = RevisionCompareDialog511(CompareSource(service), self, seed=ready,
+            dialog = self.revision_comparison_dialog_type(CompareSource(service), self, seed=ready,
                 history=service.research_comparisons(),
                 save=lambda snap, notes: service.save_linked_comparison(ready, snap, notes),
                 export_safe=lambda output: guard_output(project, output),

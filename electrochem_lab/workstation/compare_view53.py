@@ -6,8 +6,8 @@ import json
 import math
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal, QSize
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QBoxLayout, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSplitter,
@@ -195,14 +195,21 @@ class CompareDialog(QDialog):
         side = QWidget()
         self._side_layout = side_layout = QVBoxLayout(side)
         self.summary = _table(("指标", "单位", "A", "B", "B−A"))
+        self.summary.horizontalHeader().setStretchLastSection(False)
+        self.summary.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        self.summary.viewport().installEventFilter(self)
         self.summary.setMaximumHeight(215)
         side_layout.addWidget(self.summary, 3)
         self._hint = _label("斜率描述灵敏度，截距反映偏移。差值不代表显著性；空值不作零处理。", True)
         side_layout.addWidget(self._hint)
         self.info = QPlainTextEdit()
         self.info.setReadOnly(True)
+        self.info.setMinimumHeight(56)
         self.info.setPlaceholderText("在这里核对参数、警告及排除原因")
         side_layout.addWidget(self.info, 2)
+        self._summary_height_timer = QTimer(self)
+        self._summary_height_timer.setSingleShot(True)
+        self._summary_height_timer.timeout.connect(self._fit_summary_rows)
         summary_page.addWidget(side)
         self._narrow = None
         summary_page.setSizes([530, 520])
@@ -269,16 +276,71 @@ class CompareDialog(QDialog):
         if not hasattr(self, "_narrow"):
             return
         narrow = self.width() < 1030
-        if narrow == self._narrow:
+        if narrow != self._narrow:
+            # A stacked layout must not inherit the old split view's
+            # row reservation while Qt is determining its minimum size.
+            self.summary.setMinimumHeight(0)
+            self._narrow = narrow
+            self._hint.setVisible(not narrow)
+            self._side_layout.setDirection(QBoxLayout.Direction.LeftToRight if narrow
+                                           else QBoxLayout.Direction.TopToBottom)
+            self._side_layout.setStretch(0, 8 if narrow else 3)
+            self._side_layout.setStretch(2, 2 if narrow else 2)
+            self._split.setOrientation(Qt.Orientation.Vertical if narrow else Qt.Orientation.Horizontal)
+            self._split.setSizes([330,220] if narrow else [530,520])
+        self._refit_summary()
+
+    def eventFilter(self, obj, event):
+        if (event.type() == QEvent.Type.Resize and hasattr(self, "summary")
+                and obj is self.summary.viewport()):
+            self._fit_summary_columns(event.size().width())
+            if hasattr(self, "_summary_height_timer"):
+                self._summary_height_timer.start(0)
+        return super().eventFilter(obj, event)
+
+    def _refit_summary(self):
+        self._fit_summary_columns(self.summary.viewport().width())
+        # Measure height after the style, header and splitter have settled.
+        self._summary_height_timer.start(0)
+
+    def _fit_summary_columns(self, width):
+        """Fit the short summary, leaving overflow to Qt when text genuinely needs it."""
+        table = self.summary
+        metrics = table.fontMetrics()
+        header_font = table.horizontalHeader().font()
+        header_font.setBold(True)
+        labels = QFontMetrics(header_font)
+        # Include normal QSS cell/header padding and enough space for signed
+        # values. Keep the displayed text/tooltip and font untouched.
+        natural = []
+        for col in range(table.columnCount()):
+            label_width = labels.horizontalAdvance(table.horizontalHeaderItem(col).text())
+            content_width = max(
+                (metrics.horizontalAdvance(table.item(row, col).text())
+                 for row in range(table.rowCount()) if table.item(row, col) is not None),
+                default=0)
+            natural.append(max(label_width, content_width) + 20)
+        spare, remainder = divmod(max(0, width - sum(natural)), len(natural))
+        for col, column in enumerate(natural):
+            table.setColumnWidth(col, column + spare + (col < remainder))
+
+    def _fit_summary_rows(self):
+        """Reserve short rows in the split view without hiding the warning editor."""
+        table = self.summary
+        if self._narrow or not table.rowCount() or not table.isVisible():
+            table.setMinimumHeight(0)
             return
-        self._narrow = narrow
-        self._hint.setVisible(not narrow)
-        self._side_layout.setDirection(QBoxLayout.Direction.LeftToRight if narrow
-                                       else QBoxLayout.Direction.TopToBottom)
-        self._side_layout.setStretch(0, 8 if narrow else 3)
-        self._side_layout.setStretch(2, 2 if narrow else 2)
-        self._split.setOrientation(Qt.Orientation.Vertical if narrow else Qt.Orientation.Horizontal)
-        self._split.setSizes([330,220] if narrow else [530,520])
+        # Observed chrome includes actual styled margins, the header and
+        # any horizontal scrollbar, independent of font family or DPI.
+        chrome = max(0, table.height() - table.viewport().height())
+        required = chrome + sum(table.rowHeight(row) for row in range(table.rowCount()))
+        margins = self._side_layout.contentsMargins()
+        room = (self._split.height() - margins.top() - margins.bottom()
+                - self._hint.height() - self.info.minimumHeight()
+                - 2 * self._side_layout.spacing())
+        height = max(0, min(required, room, table.maximumHeight()))
+        if height != table.minimumHeight():
+            table.setMinimumHeight(height)
 
     def _fill_history(self):
         previous = self.history.blockSignals(True)
@@ -333,6 +395,8 @@ class CompareDialog(QDialog):
         self.snapshot = None
         self._set_actions(False)
         self.summary.setRowCount(0)
+        self.summary.setMinimumHeight(0)
+        self._fit_summary_columns(self.summary.viewport().width())
         self.points.setRowCount(0)
         self._row_keys = []
         self._issue_keys = []
@@ -517,10 +581,12 @@ class CompareDialog(QDialog):
                         unit += "/dec" if s["model"] == "log10" else "/" + s["x_unit"]
                     entries.append((fmt(s[field]) + " " + unit).strip())
                 _append(self.summary, (metric, "各自", *entries, None))
+            self._refit_summary()
             self.plot.reset("当前不可叠加。两组先按原单位并列，未计算差值。")
             return
         for row in metric_rows(snap):
             _append(self.summary, row, signed=4)
+        self._refit_summary()
         png, hits = render_chart(snap, status=status, history=historical)
         self.plot.display(png, hits)
 

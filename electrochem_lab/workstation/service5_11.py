@@ -46,6 +46,14 @@ class Workstation511(Workstation510):
         from .comparison_lineage_save511 import save_linked_comparison
         return save_linked_comparison(self, seed, snapshot, notes)
 
+    def prepare_sources(self, entry_id, snapshot_digest, side, point_index):
+        from .source_copy5_11_3 import prepare_sources
+        return prepare_sources(self, entry_id, snapshot_digest, side, point_index)
+
+    def write_source_copy(self, token, target):
+        from .source_copy5_11_3 import write_source_copy
+        return write_source_copy(self, token, target)
+
     def comparison_lineage(self, entry_id):
         from .comparison_lineage_save511 import comparison_lineage
         return comparison_lineage(self, entry_id)

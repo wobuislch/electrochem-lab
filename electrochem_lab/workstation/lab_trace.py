@@ -524,6 +524,9 @@ class LabTrace:
         svc = self.service
         with svc._lock:
             item = self._attachment(attachment_id)
+            active = svc.project.get("extra517", {}).get("attachment_archives", {})
+            if attachment_id in active or attachment_id in getattr(svc, "_durable_attachment_targets", ()):
+                raise ValueError("本附件仍有已存内档或待保存移除操作。请先明确移除内档并 Ctrl+S；不要静默丢失唯一副本。")
             del svc.project["lab52"]["attachments"][attachment_id]
             svc._change("解除附件关联", attachment_id=attachment_id, target_id=item["target_id"],
                         sha256=item["sha256"], protected_paths=list(_locations(item)))

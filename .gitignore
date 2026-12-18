@@ -28,3 +28,5 @@ State/
 # Independent local preview state and working data.
 /Workstation_5_13_Local/
 /Workstation_5_14_Local/
+*.ecl5_15
+/Workstation_5_15_Local/

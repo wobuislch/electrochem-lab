@@ -433,11 +433,14 @@ class ImportReview519(QDialog):
         if ent.pending or ent.preview is None or not self.context:return
         ent.token=None
         try:
-            md={k:v.strip() for k,v in ent.metadata.items() if v.strip()}
+            # A displayed registration label is an expectation, not manual input.
+            # Ownership is event-tracked (_acq / _meta), never guessed by string equality.
+            md={k:v.strip() for k,v in ent.metadata.items() if v.strip() and k not in ent.autofill}
             if "concentration" in md:
                 md["concentration"]=parse_c(md["concentration"])
             ctx=self.context; svc=self.service; prev=ent.preview; aid=ent.aid
-            ent.error="";self.commit_error="";ent.token=api.review(svc,ctx,prev,md,aid)
+            ent.error="";self.commit_error=""
+            ent.token=api.review(svc,ctx,prev,md,aid,displayed_labels=ent.autofill)
         except Exception as exc: ent.pending="";ent.error=str(exc)
         self._paint()
 
@@ -563,7 +566,11 @@ class ImportReview519(QDialog):
             records=[a for a in self.service.lab.list("acquisition") if a.get("experiment_id")==self.eid]
             _set_combo(self.acq,[("未绑定正式采集 · 仅供探索",None)]+[(_identity(a,records),a["id"]) for a in records],e.aid)
             for j,a in enumerate(records,1): self.acq.setItemData(j,_name(a)+" · "+a["id"],Qt.ItemDataRole.ToolTipRole)
-            for k,w in self.fields.items(): self._set_text(w,e.metadata.get(k,""))
+            for k,w in self.fields.items():
+                self._set_text(w,e.metadata.get(k,""))
+                if k in ("acquisition_id","sample_id","electrode_id"):
+                    w.setToolTip("由所选采集自动填写" if k in e.autofill else
+                                 ("手动填写，不能在更正时自动替换" if e.metadata.get(k) else "未填写"))
             self.sample.clearContents();self.sample.setRowCount(0)
             self.sample.setColumnCount(2)
             if p:

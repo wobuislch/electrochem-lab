@@ -133,6 +133,25 @@ def bind_followup_result(project, origin_entry_id, experiment_id, plan_id, entry
         raise ValueError("原问题、后续执行或已保存的证据比较缺少可靠的冻结来源。") from exc
 
 
+def target_scope(origin, result):
+    """Frozen descriptive range vs the explicitly selected point, without interpolating.
+
+    The caller has already verified exact A across the two comparisons; result
+    points are in its units after the ordinary physical-unit conversion.
+    """
+    before, now = origin["snapshot"], result["snapshot"]
+    planned, selected = before["target_x"], now["target_x"]
+    if before["x_unit"] != now["x_unit"]:
+        raise ValueError("确切参照的浓度单位发生变化，不能核对原目标。")
+    a, b = now["series"]
+    levels = sorted({p["x"] for p in a["points"]} & {p["x"] for p in b["points"]})
+    common = selected is not None and selected in levels and all(
+        s["observed"] is not None for s in (a, b))
+    return dict(planned=planned, selected=selected, unit=now["x_unit"],
+                levels=levels, common_observed=common, planned_target_met=(
+                    None if planned is None else bool(common and selected == planned)))
+
+
 def followup_evidence_status(service, entry):
     """Check only the two chosen fits against the current project and its internal archives."""
     unavailable = dict(state="unknown", current=False, publishable=False,

@@ -166,6 +166,7 @@ class RowToken:
     preview: _Preview
     metadata: bytes
     acquisition_id: str | None
+    displayed_labels: tuple = ()  # (field, exact displayed value); never mixed with manual metadata
 
 
 def batch_context(service, eid, paths=None):
@@ -199,7 +200,18 @@ def invalidate_row(service,ctx,path):
         ctx.issued.pop(_key(path),None)
 
 
-def review(service, context, preview_dict, metadata=None, acquisition_id=None):
+_DISPLAYED_IDENTITY = frozenset(("acquisition_id","sample_id","electrode_id"))
+
+
+def _verify_displayed(dataset, expected):
+    # Validate an explicit UI observation against the service result; string
+    # equality alone never grants ownership to a manually supplied field.
+    for key, displayed in expected:
+        if dataset["metadata"].get(key) != displayed:
+            raise ValueError(f"{key} 的自动填写值与当前采集登记不一致，请重新选择采集并核对。")
+
+
+def review(service, context, preview_dict, metadata=None, acquisition_id=None, *, displayed_labels=None):
     s=preview_dict.get("_seal")
     if not isinstance(s,_Preview):
         raise ValueError("必须使用本次文件的映射预览。")
@@ -235,10 +247,17 @@ def review(service, context, preview_dict, metadata=None, acquisition_id=None):
                     raise ValueError(f"{a.upper()} 轴单位不适用于 {mapped}。")
             if acquisition_id is not None and not isinstance(acquisition_id,str):
                 raise ValueError("请选择已登记的采集 ID。")
+            displayed = {} if displayed_labels is None else displayed_labels
+            if (not isinstance(displayed, dict) or displayed.keys() - _DISPLAYED_IDENTITY
+                    or displayed.keys() & fields.keys() or (displayed and not acquisition_id)
+                    or any(not isinstance(v,str) or not v for v in displayed.values())):
+                raise ValueError("自动填写字段必须来自所选采集，不能同时作为手填字段。")
+            expected = tuple(sorted(displayed.items()))
             d={"id":uuid4().hex,"experiment_id":context.eid,"method":mapped,"metadata":dict(fields)}
             # Reuse the real lab validator; staging only mutates this disposable draft.
             service._stage_import_link([d],[acquisition_id or None])
-            t=RowToken(s,project._dump(fields),acquisition_id or None)
+            _verify_displayed(d, expected)
+            t=RowToken(s,project._dump(fields),acquisition_id or None,expected)
             context.issued[key]=t
             return t
         except (ValueError,KeyError,TypeError) as exc:
@@ -315,6 +334,8 @@ def confirm(service,context,tokens,*,should_cancel=None):
         cancel()
         _membership(service,context,tokens)
         links=service._stage_import_link(pending,[t.acquisition_id for t in tokens])
+        for ds, token in zip(pending, tokens):
+            _verify_displayed(ds, token.displayed_labels)
         cancel()
         ids=[d["id"] for d in pending]
         # Guard the very short publication, including an exception raised by a

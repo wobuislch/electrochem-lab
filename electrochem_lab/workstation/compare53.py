@@ -211,6 +211,8 @@ def _ols_issue(s):
         return [v / scale for v in diffs], scale
 
     x, _ = centered(xs)
+    if s["r2"] is None:
+        return "各浓度的窗口均值相同，斜率为 0，R² 无定义；不能用作此项比较。"
     y, sy = centered(ys)
     err = [p["residual"] / sy for p in pts]
     if not all(map(math.isfinite, err)) or max(map(abs, err)) > len(pts):
@@ -225,7 +227,7 @@ def _ols_issue(s):
     return ""
 
 
-def _series(raw):
+def _series(raw, *, inspect_flat=False):
     # Stable, strict JSON copy. Keep the original ID and all source fields,
     # including frozen prep and ELN links if supplied. Never alias mutable inputs.
     try:
@@ -240,13 +242,22 @@ def _series(raw):
              observed=None, predicted=None)
     if not isinstance(s["settings"], dict):
         raise ValueError("未找到有效的标曲参数。")
-    for k in ("slope", "intercept", "r2"):
+    for k in ("slope", "intercept"):
         s[k] = _num(rec.get(k), k)
-    if s["r2"] > 1 + 1e-12:
+    # Only the read-only C chooser may inspect a specifically recorded null.
+    # Missing R², NaN/inf, or an inconsistent non-flat null still fail closed.
+    s["r2"] = (None if inspect_flat and "r2" in rec and rec["r2"] is None
+               else _num(rec.get("r2"), "r2"))
+    if s["r2"] is not None and s["r2"] > 1 + 1e-12:
         raise ValueError("R² 超过有效范围。")
     for warn in _list(rec.get("warnings", []), "科研警告"):
         _text(warn, "科研警告")
     _check_points(s)
+    if s["r2"] is None and not (
+            s["model"] in {"linear", "log10"} and s["slope"] == 0
+            and all(p["y"] == p["predicted"] == s["intercept"] and p["residual"] == 0
+                    for p in s["points"])):
+        raise ValueError("R² 未登记，且冻结观测、拟合参数或残差不是同一恒定响应。")
     if "weights" in rec and s["settings"].get("fit_method", "ols") == "ols":
         weights = _list(rec["weights"], "拟合权重")
         if len(weights) != len(s["points"]) or any(_num(w, "权重") != 1 for w in weights):
@@ -401,8 +412,9 @@ def _difference(a, b):
     return out
 
 
-def _evaluate(raw, *, title, target_x, confirmation, schema=_SCHEMA):
-    a, b = (_series(r) for r in raw)
+def _evaluate(raw, *, title, target_x, confirmation, schema=_SCHEMA, inspect_flat_c=False):
+    a_raw, b_raw = raw
+    a, b = _series(a_raw), _series(b_raw, inspect_flat=inspect_flat_c)
     if a["project_id"] != b["project_id"] or a["id"] == b["id"]:
         raise ValueError("请选择同一项目内两份不同的拟合。")
     title = _text(title, "标题", optional=True).strip() or f'{a["label"]} 与 {b["label"]}'
@@ -439,7 +451,7 @@ def _evaluate(raw, *, title, target_x, confirmation, schema=_SCHEMA):
     compatible = not blockers and (not review or bool(confirmation))
     if not compatible:
         # Side-by-side only. Always show the original units and numbers here.
-        b = _series(raw[1])
+        b = _series(raw[1], inspect_flat=inspect_flat_c)
     elif target_x is not None:
         for series in (a, b):
             match = next((p for p in series["points"] if p["x"] == target_x), None)

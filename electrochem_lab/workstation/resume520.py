@@ -7,28 +7,17 @@ schemas and authoritative validation paths; a bookmark is never scientific evide
 from __future__ import annotations
 
 from copy import deepcopy
-from hashlib import sha256
 import json
 import math
-import os
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from . import compare53 as comp
 from .compare_adapter53 import CompareSource
 from .continuation_source56 import _lineage
 from .followup_evidence515 import _confirmed_c, _experiment, _frozen, followup_evidence_status
 from . import followup_review515 as rev
+from . import resume_marker5201 as marker
 
-
-def _slot(service):
-    if service.path is None or not service.project._origin:
-        raise ValueError("未保存的工程或恢复草稿没有正式路径；请先另存工程。")
-    path = Path(service.path).resolve()
-    if path != Path(service.project._origin[0]).resolve():
-        raise ValueError("当前工程没有一致的正式文件来路。")
-    key = sha256(os.path.normcase(str(path)).encode("utf-8")).hexdigest()
-    return key, service.state_dir / "resume-520" / (key + ".json")
+_slot = marker.slot
 
 
 def _pin_body(service, plan_id, key):
@@ -43,41 +32,25 @@ def _pin_body(service, plan_id, key):
                 lineage_digest=line["digest"], note_id=line["note_id"], task_id=line["task_id"])
 
 
-def pin(service, plan_id):
-    """Explicitly replace exactly one path-local bookmark; never save the project."""
+def pin(service, plan_id, *, expected=marker.UNSPECIFIED):
+    """Explicit compare-and-swap on the version this window actually observed."""
     with service._lock:
         key, path = _slot(service)
         body = _pin_body(service, plan_id, key)
-        folder = path.parent
-        folder.mkdir(parents=True, exist_ok=True)
-        if folder.is_symlink() or path.is_symlink():
-            raise ValueError("本机标记路径不可为链接。")
-        temp = None
-        try:
-            with NamedTemporaryFile(dir=folder, prefix=".position-", delete=False) as f:
-                temp = f.name
-                f.write(json.dumps(body, ensure_ascii=True, sort_keys=True).encode("ascii"))
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temp, path)
-        finally:
-            if temp and os.path.exists(temp):
-                os.unlink(temp)
+        marker.change(service, path, body, expected)
         return dict(state="ready", plan_id=plan_id)
 
 
-def clear(service):
-    """Forget the local location only; clearing stale locations is allowed."""
+def clear(service, *, expected=marker.UNSPECIFIED):
+    """Forget only a matched version in this exact saved project; never touch the project."""
     with service._lock:
         _, path = _slot(service)
-        if path.parent.is_symlink() or path.is_symlink():
-            raise ValueError("本机标记路径不可为链接。")
-        path.unlink(missing_ok=True)
+        marker.change(service, path, None, expected)
         return dict(state="none", plan_id=None)
 
 
 def resolve(service):
-    """Recover a navigation target, never selected controls or write authority."""
+    """Recover a navigation target, never selected controls or scientific write authority."""
     result = dict(state="none", plan_id=None, context=None,
                   reason="未为这份正式工程设置本机续做位置；仍可使用最近工作。")
     with service._lock:
@@ -85,22 +58,18 @@ def resolve(service):
             return dict(result, reason="未保存工程或恢复草稿不能继承正式工程的位置。")
         try:
             key, path = _slot(service)
-            if path.parent.is_symlink() or path.is_symlink():
-                raise ValueError("位置文件不可为链接。")
-            if not path.exists():
+            token, raw = marker.read_current(service, path)
+            result["marker_revision"] = token
+            if raw is None:
                 return result
-            with path.open("rb") as f:
-                raw = f.read(2049)
-            if len(raw) > 2048:
-                raise ValueError("位置记录异常。")
             body = json.loads(raw)
             if (not isinstance(body, dict) or body.get("project_id") != service.project["id"]
                     or body != _pin_body(service, body.get("plan_id"), key)):
                 raise ValueError("位置记录不属于当前工程或原对象已改变。")
             current = context(service, body["plan_id"])
         except (ValueError, KeyError, TypeError, UnicodeError, OSError) as exc:
-            return dict(result, state="stale", reason=f"原位置不可核实；请清除或重新指定。{exc}")
-        return dict(state="ready", reason=current["reason"], plan_id=body["plan_id"], context=current)
+            return dict(result, state="stale", reason=f"原位置不可核实。{exc}")
+        return dict(result, state="ready", reason=current["reason"], plan_id=body["plan_id"], context=current)
 
 
 def _side(series, experiment):
@@ -156,13 +125,15 @@ def context(service, plan_id):
                 continue
             saved = rev._formal(service, entry)
             row = _entry_row(entry, saved)
+            row["target_scope"] = rev.target_scope(origin, entry)
             if saved:
                 row["evidence_state"] = followup_evidence_status(service, entry)["state"]
             report["formal_entries" if saved else "pending_entries"].append(row)
         if report["pending_entries"]:
             return finish("pending", "已登记确切 A/C 比较但未正式保存。请关闭对话框并 Ctrl+S；不要重复登记。")
-        if report["formal_entries"]:
-            return finish("formal", "有正式 A/C；请明确选择登记条目。比较或人工判断不代表研究问题自动关闭。")
+        if any(e["evidence_state"] == "current" and e["target_scope"]["planned_target_met"] is not False
+               for e in report["formal_entries"]):
+            return finish("formal", "有当前可核的正式 A/C；请明确选择登记条目。比较不代表问题已回答。")
         if not rev._formal(service, origin) or (plan_id, _lineage(project,plan_id)["id"],
                 _lineage(project,plan_id)["digest"]) not in service._resume_plans_saved:
             return finish("blocked", "请先正式保存原比较及后续计划，再准备 A/C。")
@@ -177,7 +148,7 @@ def context(service, plan_id):
             # A mixed fit, an unknown execution, or identical data from another C is not this C.
             if {s.get("experiment_id") for s in raw["sources"]} != {xp} or not raw["sources"]:
                 continue
-            c = comp._series(raw)
+            c = comp._series(raw, inspect_flat=True)
             row = _side(c, xp)
             issues = []
             try:
@@ -186,7 +157,8 @@ def context(service, plan_id):
                 issues.append(str(exc))
             # Ordinary policy evaluates the exact live pair; never replace a blocker with a confirmation.
             screen = comp._evaluate([live, raw], title="A/C", target_x=None,
-                                    confirmation="", schema=comp._PROVENANCE_SCHEMA)
+                                    confirmation="", schema=comp._PROVENANCE_SCHEMA,
+                                    inspect_flat_c=True)
             issues.extend(screen["blockers"])
             if screen["eligibility"] in {"diagnostic", "historical"} and not issues:
                 issues.append("该组合只可诊断或查看历史。")
@@ -197,6 +169,11 @@ def context(service, plan_id):
             if not status["minimum_ready"]:
                 return finish("handoff", "执行待核：" + "；".join(status["blockers"]))
             return finish("fit", "没有可选的合格 C 拟合。请查看本执行的数据、分析和下列不可用原因。")
+        earlier = report["formal_entries"]
+        if earlier:
+            why = ("旧 A/C 及判断保留为历史；" if all(e["evidence_state"] != "current" for e in earlier)
+                   else "已有整条标曲记录，但当前条目未核对原计划目标的共同实测；")
+            return finish("prepare", why + "可用原 A 手选本次 C 重新比较。")
         return finish("prepare", "原 A 已定位。只列本次 C 执行；请明确选择拟合并重新核对目标浓度。")
 
 

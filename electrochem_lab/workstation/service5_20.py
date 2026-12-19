@@ -18,10 +18,16 @@ class Workstation520(Workstation519):
 
     def _switch(self, data, path, dirty):
         super()._switch(data, path, dirty)
+        resume520.marker.observe_on_open(self)
         self._resume_plans_saved = self._saved_plans(data if path is not None and not dirty else None)
 
     def _settle_drafts(self):
         self._resume_plans_saved = self._saved_plans(self.project)
+        # Preserve a stale same-path baseline. A plain save never grants permission
+        # to replace another window's marker. First save / Save As starts a new slot.
+        slot = resume520._slot(self)[1]
+        if getattr(self, "_resume_opened_slot", None) != slot:
+            resume520.marker.observe_on_open(self)
         super()._settle_drafts()
 
     pin_resume = resume520.pin

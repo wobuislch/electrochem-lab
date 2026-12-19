@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QLineEdit, QTabWidget, QVBoxLayout, QWidget)
 
 from . import resume520
+from .followup_evidence515 import target_scope
 from .compare_output53 import NOTES, evidence, fmt, metric_rows, ordered_pair
 from .compare_view53 import _table, _append
 from .execution_review_view57 import _box, _lines
@@ -23,6 +24,20 @@ def stage_text(ctx):
     if ctx["state"]=="formal" and formal and all(e.get("evidence_state")!="current" for e in formal):
         return "仅有历史或待核 A/C；查看旧记录"
     return STAGES.get(ctx["state"],"待核")
+
+def _scope_text(scope):
+    unit=scope["unit"]
+    def point(x):
+        return (fmt(x)+" "+unit) if x is not None else "未指定"
+    levels=scope["levels"]
+    span=(f'{point(levels[0])} 至 {point(levels[-1])}，{len(levels)} 个共同实测水平'
+          if levels else "无可核的共同实测范围")
+    met=scope["planned_target_met"]
+    return _lines("原计划目标："+point(scope["planned"])+"；本条实际对照浓度："+point(scope["selected"]),
+                  "所选浓度双方共同实测："+("有" if scope["common_observed"] else "无（不插值、不外推）")+
+                  "；原目标点实测要求："+("已核对" if met else "未满足" if met is False else "原计划未指定"),
+                  "整条标曲适用范围："+span+"；仅作描述性对照，不把整曲线当成指定点实测。")
+
 
 def _term(value):
     return str(value) if value is not None and value != "" else "未登记"
@@ -115,7 +130,21 @@ class Review520(FollowupReviewDialog515):
     def _result_text(self):
         if hasattr(self,"point_trace"):
             self.point_trace.set_snapshot(self._result["entry"]["snapshot"])
-        return super()._result_text()
+        scoped=target_scope(self._result["origin"],self._result["entry"])
+        return _lines(_scope_text(scoped), super()._result_text())
+
+    def _sync(self,*args):
+        super()._sync(*args)
+        # The choices remain visible (no preselected human judgement), but a
+        # curve-only record cannot be presented as support/refutation at the
+        # original target. The same restriction is enforced before commit.
+        selected=self._result if self._selected() else None
+        missing=bool(selected and target_scope(selected["origin"],selected["entry"])["planned_target_met"] is False)
+        for key in ("tentative_support","tentative_no_support"):
+            item=self.judgment.model().item(self.judgment.findData(key))
+            if item is not None:
+                item.setEnabled(not missing)
+                item.setToolTip("原目标共同实测尚未核对，仅可记仍缺证据。" if missing else "")
 
     def _candidate_highlight(self,*args):
         if hasattr(self,"point_trace"):self.point_trace.set_snapshot(None)
@@ -216,7 +245,9 @@ class ScopedCompare520(QDialog):
             for role,v in zip(("原 A · 固定","本次 C · 普通比较 B 槽"),ordered_pair(snap)):
                 details.append(f'{role}：{v["run_id"]} / {v["fit_id"]}  窗口 {v["window"]}')
             notes=[*snap.get("blockers",()),*snap.get("requires_confirmation",()),*snap.get("warnings",())]
-            self.result.setPlainText("\n".join(details+notes))
+            planned={"snapshot":{"target_x":self.ctx.get("target_x"),"x_unit":self.ctx["reference"]["x_unit"]}}
+            scope=_scope_text(target_scope(planned,{"snapshot":snap})) if snap.get("compatible") else ""
+            self.result.setPlainText("\n".join([scope,*details,*notes]))
             if snap.get("publishable") and snap.get("eligibility")=="publishable" and snap.get("compatible"):
                 self.proposal=packet;self.record.setEnabled(True);self.tabs.setCurrentIndex(0)
                 self.message.setText("可登记；这是预览，不是正式证据。观测差与模型差分别显示。")
@@ -279,6 +310,9 @@ class Question520(QDialog):
 
     def refresh(self):
         self.open_stamp=stamp(self.s)
+        # A background Home refresh may observe another window's newer choice.
+        # Pin only against the version this dialog saw when it was populated.
+        self._pin_revision=getattr(self.s,"_resume_observed",None)
         try:self.ctx=resume520.context(self.s,self.plan_id)
         except ERRORS as exc:
             self.ctx=None;self.detail.setPlainText(str(exc));self.title.setText("找不到这份原问题")
@@ -291,7 +325,9 @@ class Question520(QDialog):
         self.question.setText("原问题："+(ctx.get("question") or "未登记"))
         state=ctx["state"];self.status.setText("本次进度："+stage_text(ctx)+"。"+ctx["reason"])
         xp=ctx.get("experiment_id");ref=ctx.get("reference") or {}
-        info=["所选计划："+self.plan_id, "确切执行："+(_term(ctx.get("execution_name"))+" / "+xp if xp else "尚无执行"),
+        target=ctx.get("target_x")
+        info=["原计划目标："+(fmt(target)+" "+ref.get("x_unit","") if target is not None else "未指定"),
+              "所选计划："+self.plan_id, "确切执行："+(_term(ctx.get("execution_name"))+" / "+xp if xp else "尚无执行"),
               "来源待办："+_term(ctx.get("task_id")), "来源笔记："+_term(ctx.get("note_id")),
               "原 A/B 比较条目："+_term(ctx.get("origin_entry_id")),"原快照："+_term(ctx.get("origin_snapshot_id")),
               "原快照摘要："+_term(ctx.get("origin_snapshot_digest")),
@@ -303,9 +339,11 @@ class Question520(QDialog):
             info.extend(("\n本次 C 拟合："+str(row["fit_id"]),_side_text(row),row.get("reason") or ""))
         for row in ctx.get("pending_entries",[]):
             info.append("待存会话条目："+row["entry_id"]+"（不是正式证据）")
+            info.append(_scope_text(row["target_scope"]))
         for row in ctx.get("formal_entries",[]):
             current={"current":"当前可核","historical":"历史，需复核","unknown":"资格待核"}.get(row.get("evidence_state"),"资格待核")
             info.append("正式条目："+row["entry_id"]+"  ·  "+current)
+            info.append(_scope_text(row["target_scope"]))
         review_n=ctx.get("review_count",0)
         info.append("\n人工判断："+(f'{review_n} 条；最新一条'+("已随工程保存" if ctx.get("latest_review_saved") else "仍待保存") if review_n else "尚未登记。比较可用不等于问题已回答。"))
         self.detail.setPlainText("\n".join(info))
@@ -320,7 +358,8 @@ class Question520(QDialog):
     def pin(self):
         if not self.check_stale():return
         try:
-            resume520.pin(self.s,self.plan_id)
+            resume520.pin(self.s,self.plan_id,expected=self._pin_revision)
+            self._pin_revision=getattr(self.s,"_resume_observed",None)
             self.message.setText("已设为本机续做位置。只定位当前计划，工程和科研历史未改。")
             self.host.home.reload_position()
         except ERRORS as exc:self.message.setText(str(exc))

@@ -10,7 +10,7 @@ from uuid import uuid4
 from ..desktop import project as core
 from .continuation56 import validate_continuations
 from .continuation_source56 import _lineage
-from .followup_evidence515 import bind_followup_result, followup_evidence_status
+from .followup_evidence515 import bind_followup_result, followup_evidence_status, target_scope
 from .lab_records import record_view
 from .research_notes55 import _safe_text, resolve_research_task, validate_research_notes
 from .source_anchor55 import _selected_entry
@@ -294,6 +294,9 @@ def _prepared(service, plan_id, entry_id, content, expected_previous_id):
     if (evidence["state"] != "current" or evidence["current"] is not True
             or evidence["publishable"] is not True):
         raise ValueError("所选 A/C 仅供历史或当前无法核验，不能作为新复核证据。")
+    if (hasattr(service, "preview_ac") and content["decision"] != "unresolved"
+            and target_scope(origin, entry)["planned_target_met"] is False):
+        raise ValueError("本条未核对原计划目标的共同实测；仅可记录“仍缺证据”，不能支持或否定该目标。")
     body = dict(**latest, previous_id=last["id"] if last else None,
                 previous_digest=last["digest"] if last else None,
                 window=service.draft_path.name, document=id(p), generation=service.generation,

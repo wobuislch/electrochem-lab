@@ -57,7 +57,7 @@ class Home520(MainWindow519.spaces["home"][2]):
             self._position=res
             if res["state"]!="ready":
                 self._clear_widgets(res["reason"])
-                self.clear_pin.setEnabled(res["state"]=="stale")
+                self.clear_pin.setEnabled(res["state"]=="stale" and "marker_revision" in res)
                 return
             ctx=res["context"];self.caption.setText("下次继续："+ctx["name"]+" · …"+res["plan_id"][-10:])
             self.caption.setToolTip("计划："+ctx["name"]+"\n"+res["plan_id"])
@@ -80,7 +80,9 @@ class Home520(MainWindow519.spaces["home"][2]):
 
     def clear_position(self):
         try:
-            resume520.clear(self.host.service);self.reload_position()
+            shown=self._position or {}
+            if "marker_revision" not in shown:return
+            resume520.clear(self.host.service, expected=shown["marker_revision"]);self.reload_position()
             self.host.status("已清除本机续做位置；工程和科研历史未改。")
         except ERRORS as exc:self.host.status(str(exc),True)
 
@@ -95,14 +97,18 @@ class Lab520(MainWindow519.spaces["lab"][2]):
 
     def update_evidence_status(self):
         super().update_evidence_status()
-        if hasattr(self,"pin520"): self.pin520.setVisible(self.kind=="plan" and not self.origin55.isHidden())
+        if hasattr(self,"pin520"):
+            self.pin520.setVisible(self.kind=="plan" and not self.origin55.isHidden())
+            self._pin_revision=getattr(self.host.service,"_resume_observed",None)
 
     def pin_plan(self):
         if self.kind!="plan" or not self.oid:return
         if self._dirty:
             self.host.status("先核对并保存未提交的计划编辑，再设置本机位置。",True);return
         try:
-            resume520.pin(self.host.service,self.oid);self.host.home.reload_position()
+            resume520.pin(self.host.service,self.oid,expected=self._pin_revision)
+            self._pin_revision=self.host.service._resume_observed
+            self.host.home.reload_position()
             self.host.status("下次将回到这个确切 C 计划；未改工程或历史。")
         except ERRORS as exc:self.host.status(str(exc),True)
 

@@ -96,34 +96,57 @@ def _delimiter(lines):
     return max(counts, key=lambda x: x[0])[1]
 
 
+def _workbook_directory(z):
+    """Bounded local OOXML directory; listing never needs usable first-sheet data."""
+    infos = z.infolist()
+    if (len(infos) > 4096 or len({i.filename for i in infos}) != len(infos)
+            or sum(i.file_size for i in infos) > 64 * 1024 * 1024):
+        raise ValueError("工作簿结构重复或过大，请先另存为 CSV")
+    def read_xml(name):
+        data = z.read(name)
+        if b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper() or b"\x00" in data:
+            raise ValueError("拒绝非标准 XML，请导出 UTF-8 CSV")
+        return ET.fromstring(data)
+
+    wb = read_xml("xl/workbook.xml")
+    relations = read_xml("xl/_rels/workbook.xml.rels")
+    relations_by_id = {node.get("Id"): node for node in relations}
+    if len(relations_by_id) != len(relations) or None in relations_by_id:
+        raise ValueError("工作簿关系编号缺失或重复，无法确定工作表")
+    sheets, states = {}, {}
+    names, linked_ids, assets = set(), set(), set()
+    for item in wb.findall("./{*}sheets/{*}sheet"):
+        rid = next((v for k,v in item.attrib.items() if k.endswith("}id")), None)
+        name, state = item.get("name"), item.get("state","visible")
+        if not name or name.casefold() in names or rid not in relations_by_id or rid in linked_ids:
+            raise ValueError("页签名或页签关系重复/缺失，无法确定身份")
+        if state not in ("visible","hidden","veryHidden"):
+            raise ValueError("页签显示状态未知，不能猜测")
+        names.add(name.casefold()); linked_ids.add(rid)
+        rel=relations_by_id[rid]
+        if rel.get("TargetMode")=="External" or not rel.get("Type","").endswith("/worksheet"):
+            # Chart/dialog/macro/etc. tabs must not make mixed books look single-sheet.
+            # Do not follow or interpret their target.
+            states[name]="nonworksheet"
+            continue
+        dest=posixpath.normpath(posixpath.join("xl",rel.get("Target") or "")).lstrip("/")
+        if not dest.startswith("xl/worksheets/") or dest not in z.NameToInfo or dest in assets:
+            raise ValueError("工作表部件缺失、重复或不在普通工作表目录中")
+        assets.add(dest)
+        sheets[name]=dest
+        states[name]=state
+    if not states:
+        raise ValueError("工作簿没有页签")
+    return sheets, states, read_xml
+
+
 def _xlsx(blob, requested):
     """OOXML values only. No macro evaluation, links, or formula calculation."""
     warnings = []
     with ZipFile(io.BytesIO(blob)) as z:
-        infos = z.infolist()
-        if (len(infos) > 4096 or len({i.filename for i in infos}) != len(infos)
-                or sum(i.file_size for i in infos) > 64 * 1024 * 1024):
-            raise ValueError("工作簿结构重复或过大，请先另存为 CSV")
-        def read_xml(name):
-            data = z.read(name)
-            if b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper() or b"\x00" in data:
-                raise ValueError("拒绝非标准 XML，请导出 UTF-8 CSV")
-            return ET.fromstring(data)
-
-        wb = read_xml("xl/workbook.xml")
-        relations = read_xml("xl/_rels/workbook.xml.rels")
-        targets = {node.get("Id"): node.get("Target") for node in relations
-                   if node.get("TargetMode") != "External" and node.get("Type", "").endswith("/worksheet")}
-        sheets = {}
-        for s in wb.findall("./{*}sheets/{*}sheet"):
-            rid = next((v for k, v in s.attrib.items() if k.endswith("}id")), None)
-            if rid in targets:
-                dest = posixpath.normpath(posixpath.join("xl", targets[rid])).lstrip("/")
-                if not dest.startswith("xl/worksheets/"):
-                    raise ValueError("工作表路径不支持")
-                sheets[s.get("name")] = dest
+        sheets, _, read_xml = _workbook_directory(z)
         if not sheets:
-            raise ValueError("没有可读取的工作表")
+            raise ValueError("没有可读取的普通工作表")
         sheet = requested if requested not in (None, "") else next(iter(sheets))
         if isinstance(sheet, int) and 0 <= sheet < len(sheets):
             sheet = list(sheets)[sheet]
@@ -207,16 +230,18 @@ def _columns(rows, header_row):
     return columns, header_row
 
 
-def _prepare(path, mapping):
+def _prepare(path, mapping, *, blob=None):
     opts = {k:v for k, v in (mapping or {}).items() if v is not None}
     file = _local(path)
     if file.suffix.lower() not in SUPPORTED:
         raise ValueError("仅支持 CSV、TXT、TSV 和 XLSX。CHI 二进制、Origin 工程与旧版 XLS 请先导出文本")
-    if not file.is_file() or not 0 < file.stat().st_size <= MAX_SIZE:
+    if blob is None:
+        if not file.is_file() or not 0 < file.stat().st_size <= MAX_SIZE:
+            raise ValueError("文件缺失、为空或超过 32 MiB，请拆分后重试")
+        with file.open("rb") as stream:
+            blob = stream.read(MAX_SIZE + 1)
+    if type(blob) is not bytes or not 0 < len(blob) <= MAX_SIZE:
         raise ValueError("文件缺失、为空或超过 32 MiB，请拆分后重试")
-    blob = file.read_bytes()
-    if len(blob) > MAX_SIZE:
-        raise ValueError("文件大小在读取期间变化")
     chi = None
     header_row = opts.get("header_row")
     warnings = []
@@ -295,7 +320,12 @@ def preview_file(path, mapping=None):
 
 def read_dataset(path, mapping=None):
     """No value imputation, no dropping bad interior rows, no sample identity guessing."""
-    file, blob, p, rows = _prepare(path, mapping)
+    return _dataset_from_prepared(_prepare(path, mapping), mapping)
+
+
+def _dataset_from_prepared(prepared, mapping):
+    """A single parse of the caller's exact immutable source bytes."""
+    file, blob, p, rows = prepared
     errors = []
     warnings = p["warnings"]
     metadata = {}

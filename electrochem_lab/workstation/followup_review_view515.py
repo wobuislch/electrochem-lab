@@ -65,6 +65,8 @@ def _numbers(entry):
 class FollowupReviewDialog515(QDialog):
     """One plan at a time; the first highlighted record is never a selection."""
 
+    _save_message = _SAVE
+
     def __init__(self, service, plan_id, parent=None):
         super().__init__(parent)
         self.service, self.plan_id = service, plan_id
@@ -323,7 +325,7 @@ class FollowupReviewDialog515(QDialog):
         if report.get("blockers"):
             self._notice("；".join(report["blockers"]))
         elif report["latest_review_id"] and not report["latest_review_saved"]:
-            self._notice("最新复核仍待保存工程。" + _SAVE)
+            self._notice("最新复核仍待保存工程。" + self._save_message)
         else:
             self._notice(_NEW)
 
@@ -457,8 +459,8 @@ class FollowupReviewDialog515(QDialog):
             self._load_rows(self.history, self._reviews.values(), "id", lambda r:
                             _ACTIONS.get(r["decision"],"待核") + f' · …{r["id"][-10:]}\n'
                             + ("已随工程保存" if r["project_saved"] else "待保存工程"))
-            self._notice("已追加人工复核，仍待保存工程。" + _SAVE)
-            self.evidence.setPlainText(_lines("新复核 ID：" + row["id"], _SAVE, self._result_text()))
+            self._notice("已追加人工复核，仍待保存工程。" + self._save_message)
+            self.evidence.setPlainText(_lines("新复核 ID：" + row["id"], self._save_message, self._result_text()))
         self._start("write", lambda: self.service.commit_followup_review(proposal), done)
 
     def _start(self, kind, action, done):

@@ -489,9 +489,13 @@ class LabTrace:
 
     def attachments(self, kind=None, target_id=None):
         with self.service._lock:
-            return [deepcopy(item) for item in self.service.project["lab52"]["attachments"].values()
-                    if (kind is None or item["kind"] == kind)
-                    and (target_id is None or item["target_id"] == target_id)]
+            selected = (item for item in self.service.project["lab52"]["attachments"].values()
+                        if (kind is None or item["kind"] == kind)
+                        and (target_id is None or item["target_id"] == target_id))
+            # JSON serializes attachment keys in ID order. Keep the read view
+            # chronological with a stable tie-break on both sides of reopening.
+            return [deepcopy(item) for item in sorted(
+                selected, key=lambda item: (str(item["added_at"]), item["id"]))]
 
     def verify(self, attachment_id):
         with self.service._lock:

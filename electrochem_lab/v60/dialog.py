@@ -6,6 +6,12 @@ from ..workstation.resume_view520 import stamp
 from .reader import QuestionReader
 
 class Explorer(QDialog):
+    reader_class = QuestionReader
+    panel_class = QuestionPanel60
+
+    def projection_changed(self):
+        """Optional presentation hook after the base async selection settles."""
+
     def __init__(self, host):
         super().__init__(host)
         self.setObjectName("v60_explorer")
@@ -13,7 +19,7 @@ class Explorer(QDialog):
         self.host, self.source = host, host.service
         self.stamp_at_open = stamp(self.source)
         self.project_id = self.source.project["id"]
-        self.reader = QuestionReader(self.source)
+        self.reader = self.reader_class(self.source)
         self._revision, self._running, self._closed = 0, False, False
         self._waiting = None
         self.shown = None
@@ -35,7 +41,7 @@ class Explorer(QDialog):
             hint_id = "…" + row.id[-8:] if counts[(row.name, row.id[-8:])] == 1 else row.id
             self.pick.addItem(f"{row.name} · {hint_id}", row.id)
             self.pick.setItemData(self.pick.count()-1, row.id, Qt.ItemDataRole.ToolTipRole)
-        self.panel = QuestionPanel60(self); box.addWidget(self.panel, 1)
+        self.panel = self.panel_class(self); box.addWidget(self.panel, 1)
         self.panel.clear_projection("请选择上方的确切计划。" if rows else
             "本工程没有从比较建立的后续计划。普通实验或同名记录不会自动成为研究问题。")
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -80,5 +86,7 @@ class Explorer(QDialog):
                     self.panel.clear_projection("无法核对所选问题：" + str(error))
                 else:
                     self.panel.set_projection(view); self.shown = view
+                self.projection_changed()
             self._schedule()
         self.host._submit(lambda: self.reader.read(self.project_id, key), done)
+

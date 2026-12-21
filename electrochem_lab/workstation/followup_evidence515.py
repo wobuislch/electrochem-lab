@@ -100,20 +100,33 @@ def _confirmed_c(side, experiment_id, plan_id):
             raise ValueError("C 的实际条件证据不属于所选计划和执行，或尚未确认。")
 
 
-def bind_followup_result(project, origin_entry_id, experiment_id, plan_id, entry_id):
-    """Return detached, structurally exact frozen evidence, irrespective of today's status."""
-    if (any(not _match(v, _ID) for v in (origin_entry_id, experiment_id, plan_id, entry_id))
-            or origin_entry_id == entry_id):
-        raise ValueError("请明确选择原比较、C 计划和执行、以及另一条已有的证据比较。")
-    try:
-        origin = _selected_entry(project, origin_entry_id)
+class _BindingIndex:
+    """Single locked read only. Never persist/reuse after releasing the project lock.
+
+    Prepare the shared origin and exact C start once. Every row still undergoes the
+    same unique-entry, digest, schema, direction, scientific equivalence and
+    journal-order checks. Only structural binding, never publication authority.
+    """
+    def __init__(self, project, origin_entry_id, experiment_id, plan_id):
+        if not all(_match(v, _ID) for v in (origin_entry_id, experiment_id, plan_id)):
+            raise ValueError("需要确切的工程来路、计划和后续执行。")
+        self.project = project
+        self.origin = _selected_entry(project, origin_entry_id)
+        self.before = _frozen(self.origin)
+        self.execution = _selected_execution(project, self.origin, experiment_id, plan_id)
+        self.experiment_id, self.plan_id = experiment_id, plan_id
+
+    def row(self, entry_id):
+        if not _match(entry_id, _ID) or entry_id == self.origin["entry_id"]:
+            raise ValueError("需要确切且不同于原比较的条目。")
+        project, origin, before_pair = self.project, self.origin, self.before
+        experiment_id, plan_id, execution = self.experiment_id, self.plan_id, self.execution
+        origin_entry_id = origin["entry_id"]
         result = _selected_entry(project, entry_id)
-        before_pair, after_pair = _frozen(origin), _frozen(result)
+        after_pair = _frozen(result)
         original_a, original_a_raw = before_pair[0]
         new_a, new_a_raw = after_pair[0]
         c, _ = after_pair[1]
-        execution = _selected_execution(project, origin, experiment_id, plan_id)
-
         if (experiment_id in {_experiment(side) for side, _ in before_pair}
                 or _experiment(original_a) != _experiment(new_a)
                 or any(original_a[k] != new_a[k] for k in ("id", "run_id", "fit_id"))
@@ -128,7 +141,15 @@ def bind_followup_result(project, origin_entry_id, experiment_id, plan_id, entry
                        entry_id=entry_id, entry_digest=result["digest"], snapshot_id=now["id"],
                        snapshot_digest=now["digest"], a_run_id=new_a["run_id"], a_fit_id=new_a["fit_id"],
                        c_run_id=c["run_id"], c_fit_id=c["fit_id"])
-        return deepcopy(origin), deepcopy(result), binding
+        return result, binding
+
+
+def bind_followup_result(project, origin_entry_id, experiment_id, plan_id, entry_id):
+    """Return detached exact frozen evidence; freshness/authority checked separately."""
+    try:
+        index = _BindingIndex(project, origin_entry_id, experiment_id, plan_id)
+        result, binding = index.row(entry_id)
+        return deepcopy(index.origin), deepcopy(result), binding
     except (KeyError, IndexError, TypeError, AttributeError, OSError, OverflowError) as exc:
         raise ValueError("原问题、后续执行或已保存的证据比较缺少可靠的冻结来源。") from exc
 

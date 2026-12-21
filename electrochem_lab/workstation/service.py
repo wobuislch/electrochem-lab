@@ -603,10 +603,24 @@ class Workstation:
             if should_cancel and should_cancel():
                 raise CancelledError("已取消，未更改工程。")
             self._confirm(epoch)
-            for key in ("settings", "results", "history", *keys):
-                self.project[key] = projected[key]
-            self._change()
-            return state.rows(self.project)
+            # All replacements are isolated snapshot objects. If a late
+            # publication/projection step fails, leave no ghost run or stale
+            # active slot, and keep generation/dirty exactly as before.
+            live = self.project
+            publish = {key: projected[key] for key in ("settings", "results", "history", *keys)}
+            previous = {key: live[key] for key in publish if key in live}
+            generation, dirty = self.generation, self.dirty
+            try:
+                live.update(publish)
+                self._change()
+                return state.rows(live)
+            except BaseException:
+                for key in publish:
+                    if key not in previous:
+                        live.pop(key, None)
+                live.update(previous)
+                self.generation, self.dirty = generation, dirty
+                raise
 
     def analyze(self, ids, params=None, *, should_cancel=None, on_progress=None):
         epoch, data = self._snapshot()

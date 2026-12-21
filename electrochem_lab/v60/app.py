@@ -7,7 +7,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "6.0 Phase 1 · 开发预览"
 
-def make_window(state_dir, prompt_recovery=True):
+def make_window(state_dir, prompt_recovery=True, *, explorer_class=None):
     from PySide6.QtWidgets import QPushButton
     from ..workstation.shell5_20_1 import MainWindow5201
     from .dialog import Explorer
@@ -16,10 +16,10 @@ def make_window(state_dir, prompt_recovery=True):
     btn = QPushButton("6.0 · 研究问题总览（只读）", win.home)
     btn.setObjectName("v60_home_question")
     btn.setToolTip("按确切计划查看执行、证据和人工判断；此总览不会保存或登记。")
-    def show_explorer():
+    def show_explorer(plan_id=None):
         if win.busy:
             win.status("请等待本次工程文件操作结束。", True); return
-        try: explorer = Explorer(win)
+        try: explorer = (explorer_class or Explorer)(win)
         except (ValueError, KeyError, TypeError, IndexError, RuntimeError, OSError) as err:
             win.status("无法列出本工程的问题：" + str(err), True); return
         from PySide6.QtCore import Qt
@@ -27,8 +27,16 @@ def make_window(state_dir, prompt_recovery=True):
         # Native modal prevents changes from the same shell; stamp guard drops late workers.
         win.explorer60 = explorer
         explorer.finished.connect(lambda *_: explorer.deleteLater())
+        if plan_id is not None:
+            row = explorer.pick.findData(plan_id)
+            if row < 1:
+                explorer.reject()
+                win.status("原计划编号已失效。未自动选择其他问题。", True)
+                return
+            explorer.pick.setCurrentIndex(row)
         explorer.open()
-    btn.clicked.connect(show_explorer)
+    win.open_question_overview = show_explorer
+    btn.clicked.connect(lambda checked=False: show_explorer())
     win.home.layout().insertWidget(1, btn)
     return win
 

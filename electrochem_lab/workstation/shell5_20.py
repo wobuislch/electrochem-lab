@@ -76,7 +76,10 @@ class Home520(MainWindow519.spaces["home"][2]):
         now=resume520.resolve(self.host.service)
         if now.get("state")!="ready" or now.get("plan_id")!=selected["plan_id"]:
             self.reload_position();self.host.status(now["reason"],True);return
-        self.host.open_followup_review(now["plan_id"]);self.reload_position()
+        destination = getattr(self.host, "open_marked_question", self.host.open_followup_review)
+        if now.get("marker_revision") != selected.get("marker_revision"):
+            self.reload_position();self.host.status("本机标记已变化。请核对刷新后的问题再继续。",True);return
+        destination(now["plan_id"]);self.reload_position()
 
     def clear_position(self):
         try:

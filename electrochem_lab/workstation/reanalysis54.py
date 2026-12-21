@@ -242,9 +242,20 @@ def apply_reanalysis(service, preview, *, on_progress=None, should_cancel=None):
     with service._lock:
         _cancelled(should_cancel)
         service._confirm(epoch)
-        for key in set(("settings","results","history","extra54")) | keys:
-            service.project[key] = projected[key]
-        service._change()
+        publish_keys = {"settings", "results", "history", "extra54"} | keys
+        live = service.project
+        prior = {key: live[key] for key in publish_keys}
+        counters = service.generation, service.dirty
+        try:
+            for key in publish_keys:
+                live[key] = projected[key]
+            service._change()
+        except BaseException:
+            # Reanalysis is a session registration, not a project save. A
+            # failed final publish must leave no child fit, receipt or event.
+            live.update(prior)
+            service.generation, service.dirty = counters
+            raise
     return deepcopy(log)
 
 

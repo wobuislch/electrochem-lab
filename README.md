@@ -1,10 +1,34 @@
-# ElectroChem Lab｜6.0 R7 源码候选
+# ElectroChem Lab
 
-这是一套本地优先的桌面科研工作站。没有实验数据也能先登记研究计划；产生数据后，可以把样品、批次、原始采集、统计窗口、跨批比较与人工判断连在一起。**R7 是邀请试用的源码候选，不是正式版或 Windows 安装包。**
+## 中文
 
-## 在 Windows 上启动
+昨天的实验为什么要重做？图上这个数是哪次采集得到的？ElectroChem Lab 是面向学生和研究者的桌面科研工作站。它从电化学实验入手，让你在本机把研究问题、实验记录和分析结果保存在同一份工程里。
 
-以下命令从仓库根目录运行，面向 Windows x64、CPython 3.14。首次获取依赖通常需要联网；依赖已备齐时，工作站可以离线启动。请先使用合成或备份工程，不要直接编辑唯一原件。
+假设你想知道两批样品在同一浓度下的响应是否不同，可以这样用：
+
+1. **实验前**：在首页登记计划、样品和批次，不必先有数据。实验暂停或失败也可以记录，下次打开同一工程时接着做。
+2. **拿到数据后**：关联原始采集，选择一段曲线计算响应。比较两批时，软件分别显示实测差值和标曲估计的差值；缺少实测值时不会用估计值填补。
+3. **复核结果时**：从一个数值回看已记录的来源，例如工作表、数据列和计算区间。更正实验记录后，可以查看受影响的结果；先前的判断保留为历史记录。
+
+也可以把分析方法用于另一批样品，而不沿用旧样品的身份；需要交接时，再选择结果表或图。第一次体验建议用合成数据。如果打开自己的工程，请先做副本。
+
+## English
+
+Why did an experiment need repeating? Which measurement produced the number in a figure? ElectroChem Lab is a desktop research workstation for students and researchers working with electrochemical measurements. It keeps the research question, lab notes and analysis results together in a project on your computer.
+
+Suppose you want to know whether two batches respond differently at the same concentration:
+
+1. **Before measuring**, record the plan, samples and batches. No data is needed to start. If a run fails or you pause it, record what happened and reopen the same project to pick up where you left off.
+2. **Once you have data**, link the measurements and select a time window on a curve. The batch comparison shows the difference between measured responses separately from the difference predicted by the calibration curves. It leaves missing measurements blank.
+3. **When checking a result**, trace a number back to its recorded source, such as the worksheet, column and time window. If you correct an experiment record, you can see which results it affects without losing the earlier interpretation.
+
+You can also reuse a method on another batch without carrying over the previous sample identities, and choose which result tables or figures to hand over. Try the workflow with synthetic data first. If you use an existing project, open a copy.
+
+## 从源码启动 | Run from source
+
+**6.0 R7 是源码候选预览版，不是 Windows 安装包。** 以下命令面向 Windows x64 和 Python 3.14，在仓库根目录的 PowerShell 中运行。首次安装依赖通常需要联网；之后可离线使用。
+
+**6.0 R7 is a source preview, not a Windows installer.** With 64-bit Windows and Python 3.14, run these commands in PowerShell from the root of the repository. Installing the dependencies usually requires internet access; the workstation can then run offline.
 
 ```powershell
 py -3.14 -m venv .venv
@@ -12,17 +36,8 @@ py -3.14 -m venv .venv
 .\.venv\Scripts\python -B -m electrochem_lab.v60.rounds_app
 ```
 
-默认新建空工程，不附带实验或归档演示文件。也可以在命令末尾传入一份兼容的 `.ecl5_17` 工程副本。只想检查安装，可在末尾加 `--smoke`：它会用临时配置打开真实窗口，点击「普通计划与实验」并退出，不打开旧工程。
+默认进入空白工程。本版测试使用合成数据，不包含真实实验数据。R7 尚未完成第二台实体电脑验证或连续多日的日常科研试用。
 
-## 从哪里开始
+The app starts with a blank project. Its tests use synthetic data; real experimental datasets are not included. R7 has not yet been validated on a second physical computer or in a multi-day research trial.
 
-1. **Home → 普通计划与实验**：登记计划、记录执行结果，标记明天要继续的位置。失败或待补做的执行保留，不与新记录混同。
-2. **研究问题 → 比较证据**：先打开对应问题，按需选择历史比较。实测差和模型差分开呈现；可追溯保存的数值、原始采集与统计窗口。缺失的实测不会由模型补上。
-3. **Workflow → 按明确批次复用**：核对方法和目标批次后执行；执行状态与正式保存分开。工作流不继承旧样品身份。
-4. **Studio → 登记产物与回查**：查询 CSV/SVG 登记与来源。在 Data 或 Lab 可显式选择和审阅离线交接材料；浏览或普通启动不会上传文件。
-
-## 本版本及边界
-
-本次将阶段二、三及 R1–R6 的功能汇入私有源码镜像；R7 是该功能集的 Windows 打包和验收阶段，而非新算法。保留原有科学计算与工程格式，未替换正式默认入口。源码启动器使用空白入口和独立配置，不依赖开发机路径、冻结演示工程或便携包。
-
-[本轮变化、验证方法及未完成事项](docs/releases/6.0-r7.md) · [前次公开到本仓库的源码快照说明](docs/releases/6.0-phase1.md) · [5.20 说明](docs/releases/5.20.md)
+[版本说明与验证范围（中文） | Release notes and validation scope (Chinese)](docs/releases/6.0-r7.md)
